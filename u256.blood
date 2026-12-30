@@ -115,10 +115,15 @@ pub fn U256.is_negative_i256(v: U256) -> bool {
     (v.w3 >> 63) != 0
 }
 
-/// Constant-time equality comparison across all four 64-bit limbs via bitwise XOR/OR accumulation.
-@inline
+/// Best-effort branchless equality comparison across all four 64-bit limbs via XOR/OR reduction
+/// with an optimization barrier (`black_box`) so LLVM `-O3` does not fold it into short-circuit branches.
+/// Note: true hardware constant-time guarantees still require auditing emitted target assembly.
 pub fn ct_eq(a: U256, b: U256) -> bool {
-    let diff: u64 = (a.w0 ^ b.w0) | (a.w1 ^ b.w1) | (a.w2 ^ b.w2) | (a.w3 ^ b.w3)
+    let d0: u64 = (a.w0 ^ b.w0).black_box()
+    let d1: u64 = (a.w1 ^ b.w1).black_box()
+    let d2: u64 = (a.w2 ^ b.w2).black_box()
+    let d3: u64 = (a.w3 ^ b.w3).black_box()
+    let diff: u64 = (d0 | d1 | d2 | d3).black_box()
     diff == 0
 }
 
@@ -184,8 +189,8 @@ pub fn U256.bit_len(v: U256) -> u64 {
     256 - v.leading_zeros()
 }
 
-/// Exact EVM `BYTE` opcode: returns the `idx`-th most significant byte (`0` = MSB, `31` = LSB),
-/// or `0` if `idx >= 32`.
+/// Returns the `idx`-th most significant byte (`0` = MSB, `31` = LSB), or `0` if `idx >= 32`.
+/// EVM callers with a 256-bit index should use `evm_byte(idx, val)` to avoid `u64` truncation.
 @inline
 pub fn U256.byte_at(v: U256, idx: u64) -> u8 {
     if idx >= 32 {
@@ -203,6 +208,16 @@ pub fn U256.byte_at(v: U256, idx: u64) -> u8 {
         v.w0
     }
     ((limb >> shift) & 0xFFu64).to_u8()
+}
+
+/// Exact EVM `BYTE` opcode (`BYTE(i, x)`): guards high limbs `(w1 | w2 | w3) != 0` so indices
+/// `>= 2^64` never truncate to `u64` and always return `U256.ZERO`.
+@inline
+pub fn evm_byte(idx: U256, val: U256) -> U256 {
+    if (idx.w1 | idx.w2 | idx.w3) != 0 || idx.w0 >= 32 {
+        return ZERO
+    }
+    U256.from_u64(val.byte_at(idx.w0).to_u64())
 }
 
 // =============================================================================

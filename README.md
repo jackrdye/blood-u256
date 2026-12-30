@@ -1,11 +1,29 @@
-# `blood-u256`
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg" />
+    <img src="assets/banner-dark.svg" alt="blood-u256 — Exact 256-bit and 512-bit integer arithmetic with EVM-exact modular and signed ops" width="100%" />
+  </picture>
+</div>
 
-**Pure, deterministic, zero-capability (`caps: []`), zero-float, zero-FFI 256-bit and 512-bit integer arithmetic in Blood — designed as Blood's universal `U256`/`U512` primitive and the exact mathematical foundation for `blood-evm`.**
+<p align="center">
+  <strong>Exact 256-bit and 512-bit integer arithmetic with EVM-exact modular and signed ops.</strong>
+</p>
 
-[![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-dc2626?style=flat-square)](https://github.com/anomalyco/blood)
-![caps: []](https://img.shields.io/badge/caps-none%20%5B%5D-dc2626?style=flat-square)
-![Mutation kill rate 93.60%](https://img.shields.io/badge/mutants-93.60%25-238636?style=flat-square)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f6feb?style=flat-square)](LICENSE-MIT)
+<p align="center">
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.28-dc2626?style=flat-square" alt="Blood 0.0.28" /></a>
+  <img src="https://img.shields.io/badge/caps-none%20%5B%5D-dc2626?style=flat-square" alt="caps: []" />
+  <a href="https://github.com/jackrdye/blood-mutants"><img src="https://img.shields.io/badge/mutants-93.60%25-238636?style=flat-square" alt="Mutation kill rate 93.60%" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f6feb?style=flat-square" alt="MIT OR Apache-2.0" /></a>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#verification--performance-scorecard">Scorecard</a> ·
+  <a href="#cross-language-benchmarks">Benchmarks</a> ·
+  <a href="https://github.com/blood-finance/blood-evm">blood-evm</a> ·
+  <a href="https://github.com/jackrdye?tab=repositories">All Blood Tools</a>
+</p>
 
 > [!WARNING]
 > **Pre-alpha / unaudited.** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Not audited and not intended for production real-money funds — use synthetic data only.
@@ -46,7 +64,7 @@ pub fn evm_word_demo() -> blood_u256.U256 fails { blood_u256.Error } {
 
 ## Module Overview (`namespace blood_u256`)
 
-- **`u256.blood`** — Core types, comparisons, constant-time equality, bit/byte inspection, bitwise ops, and EVM shifts:
+- **`u256.blood`** — Core types, comparisons, best-effort branchless equality (`ct_eq`), bit/byte inspection, bitwise ops, and EVM shifts:
   - `@derive(Copy, Eq, Hash)` `U256 { w0, w1, w2, w3 }` and `U512 { w0..w7 }` (little-endian `u64` limbs).
   - Constants & constructors: `ZERO`, `ONE`, `MAX`, `MIN_I256`, `MAX_I256`, `U512_ZERO`, `U256.from_u64`, `U256.from_u128(hi, lo)`, `U256.from_limbs`.
   - Predicates & inspection: `is_zero`, `is_negative_i256`, `ct_eq` (constant-time XOR/OR limb accumulator), `cmp` / `lt` / `le` / `gt` / `ge`, `leading_zeros`, `bit_len`, `byte_at(idx)` (exact EVM `BYTE`).

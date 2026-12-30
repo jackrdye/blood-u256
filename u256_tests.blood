@@ -697,6 +697,12 @@ test "seeded fuzz: algebraic laws, division identity, addmod/mulmod, codecs, and
         } else {
             assert shifted_l == ZERO
         }
+
+        // 7b. EVM BYTE high-limb guard (2^64 must return 0, never truncate to byte 0)
+        assert evm_byte(U256.from_limbs(0, 1, 0, 0), a) == ZERO
+        assert evm_byte(U256.from_u64(0), a) == U256.from_u64(a.byte_at(0).to_u64())
+        assert evm_byte(U256.from_u64(31), a) == U256.from_u64(a.byte_at(31).to_u64())
+        assert evm_byte(U256.from_u64(32), a) == ZERO
     }
 
     // 8. Arbitrary ASCII fuzzing for from_hex and from_dec (must never trap)
