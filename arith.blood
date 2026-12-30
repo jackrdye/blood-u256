@@ -1,0 +1,559 @@
+namespace blood_u256
+
+// =============================================================================
+// Internal 128-bit & Multi-Limb Helpers (Zero Floats, Exact Carries)
+// =============================================================================
+
+/// Exact multiply-accumulate: `acc + a * b + carry = lo + hi * 2^64`.
+/// Never overflows 128 bits because `(2^64 - 1) + (2^64 - 1)^2 + (2^64 - 1) = 2^128 - 1`.
+@inline
+priv fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let p_lo: u64 = a.wrapping_mul(b)
+    let p_hi: u64 = std.u64.mul_hi(a, b)
+    let (s1, c1) = std.u64.carrying_add(p_lo, acc, false)
+    let (s2, c2) = std.u64.carrying_add(s1, carry, false)
+    let hi: u64 = p_hi.wrapping_add(if c1 { 1 } else { 0 }).wrapping_add(if c2 { 1 } else { 0 })
+    (s2, hi)
+}
+
+/// Exact two's-complement negation mod `2^256`: `(~x + 1) mod 2^256`.
+@inline
+priv fn twos_neg(x: U256) -> U256 {
+    wrapping_add(bitnot(x), ONE)
+}
+
+/// Exact `(quot, rem)` of `(hi * 2^64 + lo) / d` where callers guarantee `d != 0` and `hi < d`.
+@inline
+priv fn div_rem_2by1(hi: u64, lo: u64, d: u64) -> (u64, u64) {
+    std.u64.div_rem_wide(std.u64.Wide { hi, lo }, d) ?? (0, 0)
+}
+
+/// Returns `true` if the 128-bit product `q * v0` is strictly greater than `(r_hi * 2^64 + u_lo)`.
+@inline
+priv fn wide_mul_gt(q: u64, v0: u64, r_hi: u64, u_lo: u64) -> bool {
+    let p_hi: u64 = std.u64.mul_hi(q, v0)
+    if p_hi > r_hi {
+        return true
+    }
+    if p_hi < r_hi {
+        return false
+    }
+    q.wrapping_mul(v0) > u_lo
+}
+
+/// Multiplies a `U256` by a single `u64` limb, failing `Error.Overflow` if the product exceeds 256 bits.
+fn u256_mul_u64_checked(a: U256, m: u64) -> U256 fails { Error } {
+    let (w0, c0) = mac(0, a.w0, m, 0)
+    let (w1, c1) = mac(0, a.w1, m, c0)
+    let (w2, c2) = mac(0, a.w2, m, c1)
+    let (w3, c3) = mac(0, a.w3, m, c2)
+    if c3 != 0 {
+        fail Error.Overflow
+    }
+    U256 { w0, w1, w2, w3 }
+}
+
+/// Divides a `U256` by a non-zero `u64`, returning `(quot, rem)`.
+@inline
+fn u256_div_rem_u64(a: U256, d: u64) -> (U256, u64) {
+    if (a.w1 | a.w2 | a.w3) == 0 {
+        return (U256 { w0: a.w0 / d, w1: 0, w2: 0, w3: 0 }, a.w0 % d)
+    }
+    let q3: u64 = a.w3 / d
+    let r3: u64 = a.w3 % d
+    let (q2, r2) = div_rem_2by1(r3, a.w2, d)
+    let (q1, r1) = div_rem_2by1(r2, a.w1, d)
+    let (q0, r0) = div_rem_2by1(r1, a.w0, d)
+    (U256 { w0: q0, w1: q1, w2: q2, w3: q3 }, r0)
+}
+
+// =============================================================================
+// Addition & Subtraction
+// =============================================================================
+
+/// Exact 256-bit addition returning `(wrapping_sum, overflowed)`.
+@inline
+pub fn overflowing_add(a: U256, b: U256) -> (U256, bool) {
+    let (w0, c0) = std.u64.carrying_add(a.w0, b.w0, false)
+    let (w1, c1) = std.u64.carrying_add(a.w1, b.w1, c0)
+    let (w2, c2) = std.u64.carrying_add(a.w2, b.w2, c1)
+    let (w3, c3) = std.u64.carrying_add(a.w3, b.w3, c2)
+    (U256 { w0, w1, w2, w3 }, c3)
+}
+
+/// Wrapping 256-bit addition (`(a + b) mod 2^256`).
+@inline
+pub fn wrapping_add(a: U256, b: U256) -> U256 {
+    let (sum, _) = overflowing_add(a, b)
+    sum
+}
+
+/// Checked 256-bit addition failing with `Error.Overflow` on carry-out.
+@inline
+pub fn checked_add(a: U256, b: U256) -> U256 fails { Error } {
+    let (sum, carry) = overflowing_add(a, b)
+    if carry {
+        fail Error.Overflow
+    }
+    sum
+}
+
+/// Saturating 256-bit addition (clamps at `MAX` on overflow).
+@inline
+pub fn saturating_add(a: U256, b: U256) -> U256 {
+    let (sum, carry) = overflowing_add(a, b)
+    if carry { MAX } else { sum }
+}
+
+/// Exact 256-bit subtraction returning `(wrapping_diff, underflowed)`.
+@inline
+pub fn overflowing_sub(a: U256, b: U256) -> (U256, bool) {
+    let (w0, b0) = std.u64.borrowing_sub(a.w0, b.w0, false)
+    let (w1, b1) = std.u64.borrowing_sub(a.w1, b.w1, b0)
+    let (w2, b2) = std.u64.borrowing_sub(a.w2, b.w2, b1)
+    let (w3, b3) = std.u64.borrowing_sub(a.w3, b.w3, b2)
+    (U256 { w0, w1, w2, w3 }, b3)
+}
+
+/// Wrapping 256-bit subtraction (`(a - b) mod 2^256`).
+@inline
+pub fn wrapping_sub(a: U256, b: U256) -> U256 {
+    let (diff, _) = overflowing_sub(a, b)
+    diff
+}
+
+/// Checked 256-bit subtraction failing with `Error.Underflow` if `a < b`.
+@inline
+pub fn checked_sub(a: U256, b: U256) -> U256 fails { Error } {
+    let (diff, borrow) = overflowing_sub(a, b)
+    if borrow {
+        fail Error.Underflow
+    }
+    diff
+}
+
+/// Saturating 256-bit subtraction (clamps at `ZERO` on underflow).
+@inline
+pub fn saturating_sub(a: U256, b: U256) -> U256 {
+    let (diff, borrow) = overflowing_sub(a, b)
+    if borrow { ZERO } else { diff }
+}
+
+// =============================================================================
+// Multiplication (Full 512-bit Widening & Fast 256-bit Half-Product)
+// =============================================================================
+
+/// Exact full widening multiplication `U256 * U256 -> U512` (unrolled schoolbook with exact carries).
+pub fn widening_mul(a: U256, b: U256) -> U512 {
+    // Row 0: a.w0 * b
+    let (r0, c01) = mac(0, a.w0, b.w0, 0)
+    let (t1, c02) = mac(0, a.w0, b.w1, c01)
+    let (t2, c03) = mac(0, a.w0, b.w2, c02)
+    let (t3, t4) = mac(0, a.w0, b.w3, c03)
+
+    // Row 1: a.w1 * b
+    let (r1, c11) = mac(t1, a.w1, b.w0, 0)
+    let (u2, c12) = mac(t2, a.w1, b.w1, c11)
+    let (u3, c13) = mac(t3, a.w1, b.w2, c12)
+    let (u4, u5) = mac(t4, a.w1, b.w3, c13)
+
+    // Row 2: a.w2 * b
+    let (r2, c21) = mac(u2, a.w2, b.w0, 0)
+    let (v3, c22) = mac(u3, a.w2, b.w1, c21)
+    let (v4, c23) = mac(u4, a.w2, b.w2, c22)
+    let (v5, v6) = mac(u5, a.w2, b.w3, c23)
+
+    // Row 3: a.w3 * b
+    let (r3, c31) = mac(v3, a.w3, b.w0, 0)
+    let (r4, c32) = mac(v4, a.w3, b.w1, c31)
+    let (r5, c33) = mac(v5, a.w3, b.w2, c32)
+    let (r6, r7) = mac(v6, a.w3, b.w3, c33)
+
+    U512 { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+/// Fast wrapping 256-bit multiplication (`(a * b) mod 2^256`) computing only the low 4 limbs.
+@inline
+pub fn wrapping_mul(a: U256, b: U256) -> U256 {
+    // Row 0: a.w0 * b[0..4]
+    let (r0, c01) = mac(0, a.w0, b.w0, 0)
+    let (t1, c02) = mac(0, a.w0, b.w1, c01)
+    let (t2, c03) = mac(0, a.w0, b.w2, c02)
+    let t3: u64 = a.w0.wrapping_mul(b.w3).wrapping_add(c03)
+
+    // Row 1: a.w1 * b[0..3]
+    let (r1, c11) = mac(t1, a.w1, b.w0, 0)
+    let (u2, c12) = mac(t2, a.w1, b.w1, c11)
+    let u3: u64 = t3.wrapping_add(a.w1.wrapping_mul(b.w2)).wrapping_add(c12)
+
+    // Row 2: a.w2 * b[0..2]
+    let (r2, c21) = mac(u2, a.w2, b.w0, 0)
+    let v3: u64 = u3.wrapping_add(a.w2.wrapping_mul(b.w1)).wrapping_add(c21)
+
+    // Row 3: a.w3 * b[0]
+    let r3: u64 = v3.wrapping_add(a.w3.wrapping_mul(b.w0))
+
+    U256 { w0: r0, w1: r1, w2: r2, w3: r3 }
+}
+
+/// Checked 256-bit multiplication failing with `Error.Overflow` if the exact product exceeds `MAX`.
+@inline
+pub fn checked_mul(a: U256, b: U256) -> U256 fails { Error } {
+    let wide: U512 = widening_mul(a, b)
+    if (wide.w4 | wide.w5 | wide.w6 | wide.w7) != 0 {
+        fail Error.Overflow
+    }
+    U256 { w0: wide.w0, w1: wide.w1, w2: wide.w2, w3: wide.w3 }
+}
+
+// =============================================================================
+// Fast Knuth Algorithm D Division (Unified U256/U256 & U512/U256 Core)
+// =============================================================================
+
+/// Core Knuth Algorithm D dividing `u[0..u_len]` by `v[0..n]` (`2 <= n <= 4`, `n <= u_len <= 8`,
+/// `v[n - 1] != 0`), returning `(quot_limbs[0..8], rem_limbs[0..4])`.
+priv fn knuth_div_rem(u: [u64; 8], u_len: u64, v: [u64; 4], n: u64) -> ([u64; 8], [u64; 4]) {
+    let shift: u64 = std.u64.leading_zeros(v[n - 1])
+
+    // D1: Normalize divisor `vn[0..n]` and dividend `un[0..=u_len]` by left-shifting by `shift`.
+    let vn: [u64; 4] = [0, 0, 0, 0]
+    let un: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if shift == 0 {
+        for i in 0..n {
+            vn[i] = v[i]
+        }
+        for i in 0..u_len {
+            un[i] = u[i]
+        }
+    } else {
+        let inv: u64 = 64 - shift
+        let vi: u64 = n - 1
+        while vi > 0 {
+            vn[vi] = (v[vi] << shift) | (v[vi - 1] >> inv)
+            vi -= 1
+        }
+        vn[0] = v[0] << shift
+
+        un[u_len] = u[u_len - 1] >> inv
+        let ui: u64 = u_len - 1
+        while ui > 0 {
+            un[ui] = (u[ui] << shift) | (u[ui - 1] >> inv)
+            ui -= 1
+        }
+        un[0] = u[0] << shift
+    }
+
+    let q: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let v1: u64 = vn[n - 1]
+    let v0: u64 = vn[n - 2]
+
+    // D2..D7: Compute quotient digits from `j = u_len - n` down to `0`.
+    let m: u64 = u_len - n
+    let step: u64 = 0
+    while step <= m {
+        let j: u64 = m - step
+        let u_hi: u64 = un[j + n]
+        let u_lo: u64 = un[j + n - 1]
+        let u_next: u64 = un[j + n - 2]
+
+        // D3: Estimate trial quotient `q_hat` and remainder `r_hat`.
+        let q_hat: u64 = 0
+        let r_hat: u64 = 0
+        let r_overflow: bool = false
+        if u_hi >= v1 {
+            q_hat = std.u64.MAX
+            let (rh, ov) = std.u64.carrying_add(u_lo, v1, false)
+            r_hat = rh
+            r_overflow = ov
+        } else {
+            let (qh, rh) = div_rem_2by1(u_hi, u_lo, v1)
+            q_hat = qh
+            r_hat = rh
+        }
+
+        // Refine `q_hat` while `q_hat * v0 > r_hat * 2^64 + u_next` (runs at most twice).
+        while !r_overflow && wide_mul_gt(q_hat, v0, r_hat, u_next) {
+            q_hat -= 1
+            let (rh, ov) = std.u64.carrying_add(r_hat, v1, false)
+            r_hat = rh
+            r_overflow = ov
+        }
+
+        // D4: Multiply and subtract `un[j..=j+n] -= q_hat * vn[0..n]`.
+        let mul_carry: u64 = 0
+        let sub_borrow: bool = false
+        for i in 0..n {
+            let (p_lo, p_hi) = mac(0, q_hat, vn[i], mul_carry)
+            mul_carry = p_hi
+            let (diff, brw) = std.u64.borrowing_sub(un[j + i], p_lo, sub_borrow)
+            un[j + i] = diff
+            sub_borrow = brw
+        }
+        let (top_diff, underflow) = std.u64.borrowing_sub(un[j + n], mul_carry, sub_borrow)
+        un[j + n] = top_diff
+
+        // D5/D6: Rare add-back when `q_hat` was 1 too large (probability <= 2 / 2^64).
+        if underflow {
+            q_hat -= 1
+            let add_carry: bool = false
+            for i in 0..n {
+                let (sum, cr) = std.u64.carrying_add(un[j + i], vn[i], add_carry)
+                un[j + i] = sum
+                add_carry = cr
+            }
+            un[j + n] = un[j + n].wrapping_add(if add_carry { 1 } else { 0 })
+        }
+
+        q[j] = q_hat
+        step += 1
+    }
+
+    // D8: Unnormalize remainder `un[0..n] >> shift`.
+    let rem: [u64; 4] = [0, 0, 0, 0]
+    if shift == 0 {
+        for i in 0..n {
+            rem[i] = un[i]
+        }
+    } else {
+        let inv: u64 = 64 - shift
+        for i in 0..(n - 1) {
+            rem[i] = (un[i] >> shift) | (un[i + 1] << inv)
+        }
+        rem[n - 1] = un[n - 1] >> shift
+    }
+    (q, rem)
+}
+
+/// Counts significant 64-bit limbs in a `U256` (`0..=4`).
+@inline
+priv fn u256_limb_len(v: U256) -> u64 {
+    if v.w3 != 0 {
+        return 4
+    }
+    if v.w2 != 0 {
+        return 3
+    }
+    if v.w1 != 0 {
+        return 2
+    }
+    if v.w0 != 0 {
+        return 1
+    }
+    0
+}
+
+/// Counts significant 64-bit limbs in a `U512` (`0..=8`).
+@inline
+priv fn u512_limb_len(v: U512) -> u64 {
+    if v.w7 != 0 { return 8 }
+    if v.w6 != 0 { return 7 }
+    if v.w5 != 0 { return 6 }
+    if v.w4 != 0 { return 5 }
+    if v.w3 != 0 { return 4 }
+    if v.w2 != 0 { return 3 }
+    if v.w1 != 0 { return 2 }
+    if v.w0 != 0 { return 1 }
+    0
+}
+
+/// Checked unsigned 256-bit division and remainder, failing `Error.DivisionByZero` when `b == 0`.
+pub fn checked_div_rem(a: U256, b: U256) -> (U256, U256) fails { Error } {
+    if b.is_zero() {
+        fail Error.DivisionByZero
+    }
+    if lt(a, b) {
+        return (ZERO, a)
+    }
+    let n: u64 = u256_limb_len(b)
+    if n == 1 {
+        let (q, r) = u256_div_rem_u64(a, b.w0)
+        return (q, U256.from_u64(r))
+    }
+    let u_len: u64 = u256_limb_len(a)
+    let u: [u64; 8] = [a.w0, a.w1, a.w2, a.w3, 0, 0, 0, 0]
+    let v: [u64; 4] = [b.w0, b.w1, b.w2, b.w3]
+    let (q, rem) = knuth_div_rem(u, u_len, v, n)
+    (
+        U256 { w0: q[0], w1: q[1], w2: q[2], w3: q[3] },
+        U256 { w0: rem[0], w1: rem[1], w2: rem[2], w3: rem[3] },
+    )
+}
+
+/// Total non-trapping unsigned 256-bit `(quot, rem)` returning `(ZERO, ZERO)` when `b == 0`
+/// (matching EVM `DIV` / `MOD` zero-divisor convention).
+@inline
+pub fn div_rem(a: U256, b: U256) -> (U256, U256) {
+    checked_div_rem(a, b) ?? (ZERO, ZERO)
+}
+
+/// Exact EVM `DIV(a, b)`: unsigned integer division returning `ZERO` when `b == 0`.
+@inline
+pub fn evm_div(a: U256, b: U256) -> U256 {
+    let (q, _) = div_rem(a, b)
+    q
+}
+
+/// Exact EVM `MOD(a, b)`: unsigned modulo returning `ZERO` when `b == 0`.
+@inline
+pub fn evm_mod(a: U256, b: U256) -> U256 {
+    let (_, r) = div_rem(a, b)
+    r
+}
+
+/// Exact 512-bit by 256-bit division returning `(U512 quotient, U256 remainder)`.
+/// Fails with `Error.DivisionByZero` when `m == 0`.
+pub fn u512_div_rem_u256(a: U512, m: U256) -> (U512, U256) fails { Error } {
+    if m.is_zero() {
+        fail Error.DivisionByZero
+    }
+    let u_len: u64 = u512_limb_len(a)
+    let n: u64 = u256_limb_len(m)
+    if u_len < n {
+        return (U512_ZERO, U256 { w0: a.w0, w1: a.w1, w2: a.w2, w3: a.w3 })
+    }
+    if n == 1 {
+        let d: u64 = m.w0
+        let q7: u64 = a.w7 / d
+        let r7: u64 = a.w7 % d
+        let (q6, r6) = div_rem_2by1(r7, a.w6, d)
+        let (q5, r5) = div_rem_2by1(r6, a.w5, d)
+        let (q4, r4) = div_rem_2by1(r5, a.w4, d)
+        let (q3, r3) = div_rem_2by1(r4, a.w3, d)
+        let (q2, r2) = div_rem_2by1(r3, a.w2, d)
+        let (q1, r1) = div_rem_2by1(r2, a.w1, d)
+        let (q0, r0) = div_rem_2by1(r1, a.w0, d)
+        return (
+            U512 { w0: q0, w1: q1, w2: q2, w3: q3, w4: q4, w5: q5, w6: q6, w7: q7 },
+            U256.from_u64(r0),
+        )
+    }
+    let u: [u64; 8] = [a.w0, a.w1, a.w2, a.w3, a.w4, a.w5, a.w6, a.w7]
+    let v: [u64; 4] = [m.w0, m.w1, m.w2, m.w3]
+    let (q, rem) = knuth_div_rem(u, u_len, v, n)
+    (
+        U512 { w0: q[0], w1: q[1], w2: q[2], w3: q[3], w4: q[4], w5: q[5], w6: q[6], w7: q[7] },
+        U256 { w0: rem[0], w1: rem[1], w2: rem[2], w3: rem[3] },
+    )
+}
+
+/// Exact 512-bit remainder `a % m`, failing with `Error.DivisionByZero` when `m == 0`.
+@inline
+pub fn u512_rem_u256(a: U512, m: U256) -> U256 fails { Error } {
+    let (_, r) = u512_div_rem_u256(a, m)?
+    r
+}
+
+// =============================================================================
+// EVM-Exact Modular Arithmetic & Exponentiation (`ADDMOD`, `MULMOD`, `EXP`, `mod_pow`)
+// =============================================================================
+
+/// Exact EVM `ADDMOD(a, b, m)`: computes `(a + b) % m` in exact 257-bit precision without wrapping.
+/// Returns `ZERO` when `m == 0`.
+pub fn addmod(a: U256, b: U256, m: U256) -> U256 {
+    let (sum, carry) = overflowing_add(a, b)
+    if !carry {
+        return evm_mod(sum, m)
+    }
+    let wide: U512 = U512 {
+        w0: sum.w0,
+        w1: sum.w1,
+        w2: sum.w2,
+        w3: sum.w3,
+        w4: 1,
+        w5: 0,
+        w6: 0,
+        w7: 0,
+    }
+    u512_rem_u256(wide, m) ?? ZERO
+}
+
+/// Exact EVM `MULMOD(a, b, m)`: computes `(a * b) % m` via exact 512-bit product before reduction.
+/// Returns `ZERO` when `m == 0`.
+@inline
+pub fn mulmod(a: U256, b: U256, m: U256) -> U256 {
+    let prod: U512 = widening_mul(a, b)
+    u512_rem_u256(prod, m) ?? ZERO
+}
+
+/// Exact EVM `EXP(base, exp)`: computes `(base ** exp) mod 2^256` via binary exponentiation.
+/// Follows EVM semantics (`0 ** 0 == 1`).
+pub fn wrapping_pow(base: U256, exp: U256) -> U256 {
+    let result: U256 = ONE
+    let b: U256 = base
+    let e: U256 = exp
+    while !e.is_zero() {
+        if (e.w0 & 1u64) != 0 {
+            result = wrapping_mul(result, b)
+        }
+        e = shr(ONE, e)
+        if !e.is_zero() {
+            b = wrapping_mul(b, b)
+        }
+    }
+    result
+}
+
+/// Exact modular exponentiation `(base ** exp) % m` via `mulmod`.
+/// Returns `ZERO` when `m == 0` or `m == 1`; returns `ONE` when `exp == 0 && m > 1`.
+pub fn mod_pow(base: U256, exp: U256, m: U256) -> U256 {
+    if m.is_zero() || m == ONE {
+        return ZERO
+    }
+    let result: U256 = ONE
+    let b: U256 = evm_mod(base, m)
+    let e: U256 = exp
+    while !e.is_zero() {
+        if (e.w0 & 1u64) != 0 {
+            result = mulmod(result, b, m)
+        }
+        e = shr(ONE, e)
+        if !e.is_zero() {
+            b = mulmod(b, b, m)
+        }
+    }
+    result
+}
+
+// =============================================================================
+// EVM-Exact Signed 256-Bit Two's-Complement Operations (`SLT`, `SGT`, `SDIV`, `SMOD`)
+// =============================================================================
+
+/// Exact EVM `SLT(a, b)`: signed two's-complement less-than (`a < b`).
+@inline
+pub fn slt(a: U256, b: U256) -> bool {
+    let a_neg: bool = a.is_negative_i256()
+    let b_neg: bool = b.is_negative_i256()
+    if a_neg != b_neg {
+        return a_neg
+    }
+    lt(a, b)
+}
+
+/// Exact EVM `SGT(a, b)`: signed two's-complement greater-than (`a > b`).
+@inline
+pub fn sgt(a: U256, b: U256) -> bool {
+    slt(b, a)
+}
+
+/// Exact EVM `SDIV(a, b)`: signed two's-complement integer division truncating toward zero.
+/// Returns `ZERO` when `b == 0` and `MIN_I256` for the overflow edge case `MIN_I256 / -1`
+/// (handled naturally because `twos_neg(MIN_I256) == 2^255`, `twos_neg(-1) == 1`, and signs match).
+pub fn sdiv(a: U256, b: U256) -> U256 {
+    let a_neg: bool = a.is_negative_i256()
+    let b_neg: bool = b.is_negative_i256()
+    let ua: U256 = if a_neg { twos_neg(a) } else { a }
+    let ub: U256 = if b_neg { twos_neg(b) } else { b }
+    let (q, _) = div_rem(ua, ub)
+    if a_neg != b_neg { twos_neg(q) } else { q }
+}
+
+/// Exact EVM `SMOD(a, b)`: signed two's-complement remainder whose sign matches the dividend `a`.
+/// Returns `ZERO` when `b == 0` (and `ZERO` for `MIN_I256 % -1`).
+pub fn smod(a: U256, b: U256) -> U256 {
+    let a_neg: bool = a.is_negative_i256()
+    let b_neg: bool = b.is_negative_i256()
+    let ua: U256 = if a_neg { twos_neg(a) } else { a }
+    let ub: U256 = if b_neg { twos_neg(b) } else { b }
+    let (_, r) = div_rem(ua, ub)
+    if a_neg { twos_neg(r) } else { r }
+}

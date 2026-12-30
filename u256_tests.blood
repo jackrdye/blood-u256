@@ -1,0 +1,728 @@
+namespace blood_u256
+
+// =============================================================================
+// 1. Constants, Constructors, Predicates, Comparisons & Constant-Time Equality
+// =============================================================================
+
+test "constants, constructors, predicates, comparisons, ct_eq, bit_len, leading_zeros, byte_at" {
+    assert ZERO.is_zero()
+    assert !ZERO.is_negative_i256()
+    assert ZERO.leading_zeros() == 256
+    assert ZERO.bit_len() == 0
+    assert ct_eq(ZERO, U256.from_u64(0))
+    assert ct_eq(ZERO, U256.from_u128(0, 0))
+    assert ct_eq(ZERO, U256.from_limbs(0, 0, 0, 0))
+
+    assert !ONE.is_zero()
+    assert !ONE.is_negative_i256()
+    assert ONE.leading_zeros() == 255
+    assert ONE.bit_len() == 1
+    assert ct_eq(ONE, U256.from_u64(1))
+    assert !ct_eq(ONE, ZERO)
+
+    assert !MAX.is_zero()
+    assert MAX.is_negative_i256()
+    assert MAX.leading_zeros() == 0
+    assert MAX.bit_len() == 256
+
+    assert MIN_I256.is_negative_i256()
+    assert MIN_I256.leading_zeros() == 0
+    assert MIN_I256.bit_len() == 256
+    assert !MAX_I256.is_negative_i256()
+    assert MAX_I256.leading_zeros() == 1
+    assert MAX_I256.bit_len() == 255
+
+    // leading_zeros & bit_len across all 4 limbs
+    let l0: U256 = U256.from_limbs(0x8000_0000_0000_0000u64, 0, 0, 0)
+    let l1: U256 = U256.from_limbs(0, 1, 0, 0)
+    let l2: U256 = U256.from_limbs(0, 0, 0x0000_0001_0000_0000u64, 0)
+    let l3: U256 = U256.from_limbs(0, 0, 0, 1)
+    assert l0.leading_zeros() == 192 && l0.bit_len() == 64
+    assert l1.leading_zeros() == 191 && l1.bit_len() == 65
+    assert l2.leading_zeros() == 95 && l2.bit_len() == 161
+    assert l3.leading_zeros() == 63 && l3.bit_len() == 193
+
+    // ct_eq distinguishes single-bit differences in every limb
+    let base: U256 = U256.from_limbs(10, 20, 30, 40)
+    assert ct_eq(base, U256.from_limbs(10, 20, 30, 40))
+    assert !ct_eq(base, U256.from_limbs(11, 20, 30, 40))
+    assert !ct_eq(base, U256.from_limbs(10, 21, 30, 40))
+    assert !ct_eq(base, U256.from_limbs(10, 20, 31, 40))
+    assert !ct_eq(base, U256.from_limbs(10, 20, 30, 41))
+
+    // cmp, lt, le, gt, ge across every limb position (w3, w2, w1, w0)
+    assert cmp(base, base) == Ordering.Equal
+    assert !lt(base, base) && le(base, base) && !gt(base, base) && ge(base, base)
+
+    let hi3: U256 = U256.from_limbs(0, 0, 0, 41)
+    let hi2: U256 = U256.from_limbs(0, 0, 31, 40)
+    let hi1: U256 = U256.from_limbs(0, 21, 30, 40)
+    let hi0: U256 = U256.from_limbs(11, 20, 30, 40)
+
+    assert cmp(base, hi3) == Ordering.Less && cmp(hi3, base) == Ordering.Greater
+    assert cmp(base, hi2) == Ordering.Less && cmp(hi2, base) == Ordering.Greater
+    assert cmp(base, hi1) == Ordering.Less && cmp(hi1, base) == Ordering.Greater
+    assert cmp(base, hi0) == Ordering.Less && cmp(hi0, base) == Ordering.Greater
+    assert lt(base, hi0) && le(base, hi0) && gt(hi0, base) && ge(hi0, base)
+    assert !lt(hi0, base) && !le(hi0, base) && !gt(base, hi0) && !ge(base, hi0)
+
+    // from_u128 check
+    let u128_v: U256 = U256.from_u128(0x1122_3344_5566_7788u64, 0x99AA_BBCC_DDEE_FF01u64)
+    assert u128_v.w0 == 0x99AA_BBCC_DDEE_FF01u64
+    assert u128_v.w1 == 0x1122_3344_5566_7788u64
+    assert u128_v.w2 == 0 && u128_v.w3 == 0
+
+    // EVM BYTE opcode (`byte_at`: 0 = MSB .. 31 = LSB, >= 32 -> 0)
+    let patterned: U256 = U256.from_limbs(
+        0x1819_1A1B_1C1D_1E1Fu64,
+        0x1011_1213_1415_1617u64,
+        0x0809_0A0B_0C0D_0E0Fu64,
+        0x0001_0203_0405_0607u64,
+    )
+    for i in 0..32 {
+        assert patterned.byte_at(i) == i.to_u8()
+    }
+    assert patterned.byte_at(32) == 0u8
+    assert patterned.byte_at(100) == 0u8
+    assert patterned.byte_at(std.u64.MAX) == 0u8
+}
+
+// =============================================================================
+// 2. Addition, Subtraction & Multiplication (Overflow/Underflow/Widening)
+// =============================================================================
+
+test "add, sub, mul: exact carries, wrapping, checked, saturating, and widening U512" {
+    // MAX + 1 wraps to 0 with carry=true
+    let (sum_wrap, ov) = overflowing_add(MAX, ONE)
+    assert sum_wrap == ZERO && ov
+    assert wrapping_add(MAX, ONE) == ZERO
+    assert saturating_add(MAX, ONE) == MAX
+    assert (try checked_add(MAX, ONE)) == .Err(Error.Overflow)
+    assert checked_add(MAX_I256, ONE)? == MIN_I256
+    assert saturating_add(MAX_I256, ONE) == MIN_I256
+
+    // Multi-limb carry ripple through w0 -> w1 -> w2 -> w3
+    let ripple: U256 = U256.from_limbs(std.u64.MAX, std.u64.MAX, std.u64.MAX, 0)
+    assert checked_add(ripple, ONE)? == U256.from_limbs(0, 0, 0, 1)
+
+    // 0 - 1 wraps to MAX with borrow=true
+    let (diff_wrap, uf) = overflowing_sub(ZERO, ONE)
+    assert diff_wrap == MAX && uf
+    assert wrapping_sub(ZERO, ONE) == MAX
+    assert saturating_sub(ZERO, ONE) == ZERO
+    assert (try checked_sub(ZERO, ONE)) == .Err(Error.Underflow)
+    assert checked_sub(MIN_I256, ONE)? == MAX_I256
+    assert saturating_sub(MIN_I256, ONE) == MAX_I256
+
+    // Multi-limb borrow ripple from w3 -> w2 -> w1 -> w0
+    assert checked_sub(U256.from_limbs(0, 0, 0, 1), ONE)? == ripple
+
+    // widening_mul on MAX * MAX = (2^256 - 1)^2 = 2^512 - 2^257 + 1
+    let sq_max: U512 = widening_mul(MAX, MAX)
+    assert sq_max == U512 {
+        w0: 1,
+        w1: 0,
+        w2: 0,
+        w3: 0,
+        w4: std.u64.MAX - 1,
+        w5: std.u64.MAX,
+        w6: std.u64.MAX,
+        w7: std.u64.MAX,
+    }
+    assert wrapping_mul(MAX, MAX) == ONE
+    assert (try checked_mul(MAX, MAX)) == .Err(Error.Overflow)
+    assert (try checked_mul(MIN_I256, U256.from_u64(2))) == .Err(Error.Overflow)
+    assert wrapping_mul(MIN_I256, U256.from_u64(2)) == ZERO
+
+    // Exact checked_mul across all 4 limbs without overflow
+    let a: U256 = U256.from_u128(0x1234_5678_9ABC_DEF0u64, 0xFEDC_BA98_7654_3211u64)
+    let b: U256 = U256.from_u128(0x0102_0304_0506_0708u64, 0x1112_1314_1516_1719u64)
+    let prod: U256 = checked_mul(a, b)?
+    assert prod == wrapping_mul(a, b)
+    let wide_ab: U512 = widening_mul(a, b)
+    assert (wide_ab.w4 | wide_ab.w5 | wide_ab.w6 | wide_ab.w7) == 0
+    assert U256.from_limbs(wide_ab.w0, wide_ab.w1, wide_ab.w2, wide_ab.w3) == prod
+
+    // Single-limb overflow in every high limb (w4, w5, w6, w7)
+    let two_64: U256 = U256.from_limbs(0, 1, 0, 0)
+    let two_192: U256 = U256.from_limbs(0, 0, 0, 1)
+    assert (try checked_mul(two_192, two_64)) == .Err(Error.Overflow)
+    assert (try checked_mul(two_192, U256.from_limbs(0, 0, 1, 0))) == .Err(Error.Overflow)
+    assert (try checked_mul(two_192, two_192)) == .Err(Error.Overflow)
+}
+
+// =============================================================================
+// 3. Division, Knuth Algorithm D Edge Cases (Including D6 Add-Back) & U512 Div
+// =============================================================================
+
+test "div_rem, evm_div, evm_mod, Knuth D edge cases (D3 2-iter, D6 add-back), and U512 div" {
+    // Division by zero semantics
+    assert (try checked_div_rem(MAX, ZERO)) == .Err(Error.DivisionByZero)
+    assert (try u512_div_rem_u256(U512_ZERO, ZERO)) == .Err(Error.DivisionByZero)
+    assert (try u512_rem_u256(U512_ZERO, ZERO)) == .Err(Error.DivisionByZero)
+    assert div_rem(MAX, ZERO) == (ZERO, ZERO)
+    assert evm_div(MAX, ZERO) == ZERO
+    assert evm_mod(MAX, ZERO) == ZERO
+
+    // a < b fast path & a == b
+    assert checked_div_rem(ZERO, ONE)? == (ZERO, ZERO)
+    assert checked_div_rem(U256.from_u64(5), U256.from_u64(7))? == (ZERO, U256.from_u64(5))
+    assert checked_div_rem(MAX, MAX)? == (ONE, ZERO)
+    assert evm_div(MAX, ONE) == MAX
+    assert evm_mod(MAX, ONE) == ZERO
+
+    // Single-limb divisor (1-limb and 4-limb dividends)
+    assert checked_div_rem(U256.from_u64(100), U256.from_u64(7))? == (U256.from_u64(14), U256.from_u64(2))
+    let (q_max10, r_max10) = checked_div_rem(MAX, U256.from_u64(10))?
+    assert r_max10 == U256.from_u64(5)
+    assert checked_add(checked_mul(q_max10, U256.from_u64(10))?, r_max10)? == MAX
+
+    // Knuth D6 add-back trigger (shift == 0, q_hat == u64::MAX, passes D3, underflows D4 -> D6!)
+    let d6_u: U256 = U256.from_hex("0x80000000000000007ffffffffffffffeffffffffffffffff0000000000000000")?
+    let d6_v: U256 = U256.from_hex("0x8000000000000000ffffffffffffffffffffffffffffffff")?
+    let (d6_q, d6_r) = checked_div_rem(d6_u, d6_v)?
+    assert d6_q == U256.from_hex("0xfffffffffffffffe")?
+    assert d6_r == U256.from_hex("0x8000000000000000fffffffffffffffffffffffffffffffe")?
+    assert checked_add(checked_mul(d6_q, d6_v)?, d6_r)? == d6_u
+
+    // Knuth D6 add-back trigger with shift == 5 (tests normalization + D6 + unnormalization!)
+    let d6s_u: U256 = U256.from_hex("0x40000000000000003fffffffffffffff7ffffffffffffff0000000000000000")?
+    let d6s_v: U256 = U256.from_hex("0x40000000000000007ffffffffffffffffffffffffffffff")?
+    let (d6s_q, d6s_r) = checked_div_rem(d6s_u, d6s_v)?
+    assert d6s_q == U256.from_hex("0xfffffffffffffffe")?
+    assert d6s_r == U256.from_hex("0x40000000000000007fffffffffffffffffffffffffffffe")?
+    assert checked_add(checked_mul(d6s_q, d6s_v)?, d6s_r)? == d6s_u
+
+    // Knuth D3 refinement 2-iteration trigger
+    let d3_u: U256 = U256.from_hex("0x7fffffffffffffff00000000000000000000000000000000")?
+    let d3_v: U256 = U256.from_hex("0x8000000000000000ffffffffffffffff")?
+    let (d3_q, d3_r) = checked_div_rem(d3_u, d3_v)?
+    assert d3_q == U256.from_hex("0xfffffffffffffffc")?
+    assert d3_r == U256.from_hex("0x4fffffffffffffffc")?
+    assert checked_add(checked_mul(d3_q, d3_v)?, d3_r)? == d3_u
+
+    // U512 / U256 edge cases: zero dividend, u_len < n, u_len == n with a < m, single-limb m, full 8-limb dividend
+    let (z512_q, z512_r) = u512_div_rem_u256(U512_ZERO, MAX)?
+    assert z512_q == U512_ZERO && z512_r == ZERO
+
+    let small512: U512 = U512 { w0: 42, w1: 7, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+    let (s_q, s_r) = u512_div_rem_u256(small512, MIN_I256)?
+    assert s_q == U512_ZERO && s_r == U256.from_u128(7, 42)
+
+    // u_len == n == 4 with a < m (exercises Knuth D when quotient is 0)
+    let lt512: U512 = U512 { w0: 1, w1: 2, w2: 3, w3: 0x8000_0000_0000_0000u64, w4: 0, w5: 0, w6: 0, w7: 0 }
+    let big_m: U256 = U256.from_limbs(2, 2, 3, 0x8000_0000_0000_0000u64)
+    let (lt_q, lt_r) = u512_div_rem_u256(lt512, big_m)?
+    assert lt_q == U512_ZERO && lt_r == U256.from_limbs(1, 2, 3, 0x8000_0000_0000_0000u64)
+
+    // Full 8-limb U512 divided by single-limb u64 (all 8 limbs non-zero)
+    let full512: U512 = widening_mul(MAX, MAX)
+    let (q_w1, r_w1) = u512_div_rem_u256(full512, U256.from_u64(3))?
+    // (2^256 - 1) is divisible by 3 (since 2^256 = 4^128 == 1 mod 3), so MAX^2 % 3 == 0!
+    assert r_w1 == ZERO
+    assert q_w1.w7 == 0x5555_5555_5555_5555u64
+
+    // Full 8-limb U512 divided by 4-limb U256: (MAX * MAX) / MAX == (MAX, 0)
+    let (q_mm, r_mm) = u512_div_rem_u256(full512, MAX)?
+    assert q_mm == U512 {
+        w0: std.u64.MAX,
+        w1: std.u64.MAX,
+        w2: std.u64.MAX,
+        w3: std.u64.MAX,
+        w4: 0,
+        w5: 0,
+        w6: 0,
+        w7: 0,
+    }
+    assert r_mm == ZERO
+
+    // Exercises all u512_limb_len branches (2, 5, 6, 7, 8)
+    let len2: U512 = U512 { w0: 5, w1: 3, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+    let (q_l2, r_l2) = u512_div_rem_u256(len2, U256.from_u128(1, 0))?
+    assert q_l2 == U512 { w0: 3, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+    assert r_l2 == U256.from_u64(5)
+    let len5: U512 = U512 { w0: 1, w1: 0, w2: 0, w3: 0, w4: 1, w5: 0, w6: 0, w7: 0 }
+    let len6: U512 = U512 { w0: 0, w1: 1, w2: 0, w3: 0, w4: 0, w5: 1, w6: 0, w7: 0 }
+    let len7: U512 = U512 { w0: 0, w1: 0, w2: 1, w3: 0, w4: 0, w5: 0, w6: 1, w7: 0 }
+    assert u512_rem_u256(len5, U256.from_limbs(0, 1, 0, 0))? == ONE
+    assert u512_rem_u256(len6, U256.from_limbs(0, 0, 1, 0))? == U256.from_limbs(0, 1, 0, 0)
+    assert u512_rem_u256(len7, U256.from_limbs(0, 0, 0, 1))? == U256.from_limbs(0, 0, 1, 0)
+}
+
+// =============================================================================
+// 4. EVM Modular Arithmetic (`ADDMOD`, `MULMOD`, `EXP`, `mod_pow`)
+// =============================================================================
+
+test "addmod, mulmod, wrapping_pow (EVM EXP), and mod_pow exact vectors" {
+    let max_minus_1: U256 = checked_sub(MAX, ONE)?
+
+    // ADDMOD: exact 257-bit sum before mod, 0 when m == 0
+    assert addmod(MAX, MAX, ZERO) == ZERO
+    assert addmod(MAX, MAX, ONE) == ZERO
+    assert addmod(MAX, MAX, MAX) == ZERO
+    assert addmod(MAX, MAX, max_minus_1) == U256.from_u64(2)
+    assert addmod(MAX, ONE, MAX) == ONE
+    assert addmod(U256.from_u64(10), U256.from_u64(20), U256.from_u64(7)) == U256.from_u64(2)
+
+    // MULMOD: exact 512-bit product before mod, 0 when m == 0
+    assert mulmod(MAX, MAX, ZERO) == ZERO
+    assert mulmod(ZERO, MAX, MAX) == ZERO
+    assert mulmod(MAX, ZERO, MAX) == ZERO
+    assert mulmod(MAX, MAX, ONE) == ZERO
+    assert mulmod(MAX, MAX, MAX) == ZERO
+    assert mulmod(MAX, MAX, max_minus_1) == ONE
+    assert mulmod(MAX, MAX, MIN_I256) == ONE
+    assert mulmod(U256.from_u64(10), U256.from_u64(10), U256.from_u64(8)) == U256.from_u64(4)
+
+    // wrapping_pow (EVM EXP)
+    assert wrapping_pow(ZERO, ZERO) == ONE
+    assert wrapping_pow(MAX, ZERO) == ONE
+    assert wrapping_pow(ZERO, ONE) == ZERO
+    assert wrapping_pow(ZERO, MAX) == ZERO
+    assert wrapping_pow(U256.from_u64(2), U256.from_u64(255)) == MIN_I256
+    assert wrapping_pow(U256.from_u64(2), U256.from_u64(256)) == ZERO
+    assert wrapping_pow(U256.from_u64(3), U256.from_u64(161))
+        == U256.from_hex("0x90e7a7d36283c4589cff2b2b8d32d43e1eeb4315dc9ac9ead2ceaacca8492983")?
+
+    // mod_pow
+    assert mod_pow(U256.from_u64(5), ZERO, ZERO) == ZERO
+    assert mod_pow(U256.from_u64(5), ZERO, ONE) == ZERO
+    assert mod_pow(U256.from_u64(5), U256.from_u64(3), ZERO) == ZERO
+    assert mod_pow(U256.from_u64(5), U256.from_u64(3), ONE) == ZERO
+    assert mod_pow(ZERO, ZERO, U256.from_u64(7)) == ONE
+    assert mod_pow(U256.from_u64(2), U256.from_u64(10), U256.from_u64(1000)) == U256.from_u64(24)
+
+    // Large 256-bit mod_pow verified against Python pow(7, 2**255 + 12345, 2**255 - 19)
+    let exp_big: U256 = checked_add(MIN_I256, U256.from_u64(12345))?
+    let p25519: U256 = checked_sub(MIN_I256, U256.from_u64(19))?
+    assert mod_pow(U256.from_u64(7), exp_big, p25519)
+        == U256.from_hex("0x7a9d6d8db2451cfb50d65029d7d422886de25da6d552358f6572fdd6912dce5d")?
+}
+
+// =============================================================================
+// 5. EVM Signed 256-Bit Ops (`SLT`, `SGT`, `SDIV`, `SMOD`, `SIGNEXTEND`)
+// =============================================================================
+
+test "EVM signed ops: slt, sgt, sdiv, smod, and signextend Yellow Paper edge cases" {
+    let neg_1: U256 = MAX
+    let neg_2: U256 = checked_sub(MAX, ONE)?
+    let neg_3: U256 = checked_sub(MAX, U256.from_u64(2))?
+    let neg_5: U256 = checked_sub(MAX, U256.from_u64(4))?
+    let neg_8: U256 = checked_sub(MAX, U256.from_u64(7))?
+
+    // SLT / SGT
+    assert slt(MIN_I256, neg_1)
+    assert slt(neg_2, neg_1)
+    assert slt(neg_1, ZERO)
+    assert slt(ZERO, ONE)
+    assert slt(ONE, MAX_I256)
+    assert !slt(ZERO, neg_1)
+    assert !slt(neg_1, neg_1)
+    assert !slt(MAX_I256, MIN_I256)
+    assert sgt(MAX_I256, MIN_I256)
+    assert sgt(ZERO, neg_1)
+    assert sgt(neg_1, neg_2)
+    assert !sgt(neg_1, ZERO)
+    assert !sgt(ZERO, ZERO)
+
+    // SDIV: Yellow Paper edge cases
+    assert sdiv(MAX, ZERO) == ZERO
+    assert sdiv(MIN_I256, ZERO) == ZERO
+    assert sdiv(MIN_I256, neg_1) == MIN_I256 // explicit EVM overflow rule: -2^255 / -1 == -2^255
+    assert sdiv(U256.from_u64(5), neg_1) == neg_5
+    assert sdiv(neg_5, neg_1) == U256.from_u64(5)
+    assert sdiv(MIN_I256, MIN_I256) == ONE
+    assert sdiv(MIN_I256, ONE) == MIN_I256
+    assert sdiv(neg_5, U256.from_u64(2)) == neg_2 // truncates toward zero
+    assert sdiv(U256.from_u64(5), neg_2) == neg_2
+    assert sdiv(neg_5, neg_2) == U256.from_u64(2)
+    assert sdiv(U256.from_u64(5), U256.from_u64(2)) == U256.from_u64(2)
+    assert sdiv(neg_1, U256.from_u64(2)) == ZERO
+
+    // SMOD: Yellow Paper edge cases (sign follows dividend)
+    assert smod(MAX, ZERO) == ZERO
+    assert smod(MIN_I256, neg_1) == ZERO
+    assert smod(neg_8, neg_3) == neg_2
+    assert smod(neg_8, U256.from_u64(3)) == neg_2
+    assert smod(U256.from_u64(8), neg_3) == U256.from_u64(2)
+    assert smod(U256.from_u64(8), U256.from_u64(3)) == U256.from_u64(2)
+
+    // SIGNEXTEND: bit 7, limb boundaries (byte 7, 15, 23, 30), and >= 31 no-op
+    assert signextend(ZERO, U256.from_u64(0x7F)) == U256.from_u64(0x7F)
+    assert signextend(ZERO, U256.from_u64(0x127F)) == U256.from_u64(0x7F)
+    assert signextend(ZERO, U256.from_u64(0x80))
+        == U256.from_limbs(0xFFFF_FFFF_FFFF_FF80u64, std.u64.MAX, std.u64.MAX, std.u64.MAX)
+    assert signextend(ZERO, U256.from_u64(0xFF)) == MAX
+
+    // Byte 7 (sign bit at bit 63, limb boundary!)
+    let b7_neg: U256 = U256.from_limbs(0x8000_0000_0000_0000u64, 0x1234, 0, 0)
+    assert signextend(U256.from_u64(7), b7_neg)
+        == U256.from_limbs(0x8000_0000_0000_0000u64, std.u64.MAX, std.u64.MAX, std.u64.MAX)
+    let b7_pos: U256 = U256.from_limbs(0x7FFF_FFFF_FFFF_FFFFu64, 0xFFFF, 0xFFFF, 0xFFFF)
+    assert signextend(U256.from_u64(7), b7_pos)
+        == U256.from_limbs(0x7FFF_FFFF_FFFF_FFFFu64, 0, 0, 0)
+
+    // Byte 15, 23, 30
+    let b30_neg: U256 = U256.from_limbs(0, 0, 0, 0x0080_0000_0000_0000u64)
+    assert signextend(U256.from_u64(30), b30_neg)
+        == U256.from_limbs(0, 0, 0, 0xFF80_0000_0000_0000u64)
+    let b30_pos: U256 = U256.from_limbs(1, 2, 3, 0xFF7F_0000_0000_0000u64)
+    assert signextend(U256.from_u64(30), b30_pos)
+        == U256.from_limbs(1, 2, 3, 0x007F_0000_0000_0000u64)
+
+    // Byte >= 31 (including high limbs non-zero) leaves value untouched
+    assert signextend(U256.from_u64(31), b30_pos) == b30_pos
+    assert signextend(U256.from_u64(32), b30_pos) == b30_pos
+    assert signextend(U256.from_limbs(0, 1, 0, 0), b30_pos) == b30_pos
+    assert signextend(MAX, b30_pos) == b30_pos
+}
+
+// =============================================================================
+// 6. Bitwise Ops & EVM Shifts (`SHL`, `SHR`, `SAR`)
+// =============================================================================
+
+test "bitwise ops and EVM shl, shr, sar across word boundaries and >= 256" {
+    let a: U256 = U256.from_limbs(0x0F0F_0F0F_0F0F_0F0Fu64, 0xAAAA_AAAA_AAAA_AAAAu64, 0x1234, 0xF000_0000_0000_0001u64)
+    let b: U256 = U256.from_limbs(0x00FF_00FF_00FF_00FFu64, 0x5555_5555_5555_5555u64, 0x00FF, 0x0FFF_FFFF_FFFF_FFFFu64)
+
+    assert bitand(a, b) == U256.from_limbs(0x000F_000F_000F_000Fu64, 0, 0x0034, 1)
+    assert bitor(a, b) == U256.from_limbs(0x0FFF_0FFF_0FFF_0FFFu64, std.u64.MAX, 0x12FF, std.u64.MAX)
+    assert bitxor(a, b) == U256.from_limbs(0x0FF0_0FF0_0FF0_0FF0u64, std.u64.MAX, 0x12CB, 0xFFFF_FFFF_FFFF_FFFEu64)
+    assert bitnot(ZERO) == MAX
+    assert bitnot(MAX) == ZERO
+    assert bitnot(bitnot(a)) == a
+
+    // SHL
+    assert shl(ZERO, a) == a
+    assert shl(U256.from_u64(1), ONE) == U256.from_u64(2)
+    assert shl(U256.from_u64(64), ONE) == U256.from_limbs(0, 1, 0, 0)
+    assert shl(U256.from_u64(128), ONE) == U256.from_limbs(0, 0, 1, 0)
+    assert shl(U256.from_u64(192), ONE) == U256.from_limbs(0, 0, 0, 1)
+    assert shl(U256.from_u64(255), ONE) == MIN_I256
+    assert shl(U256.from_u64(256), MAX) == ZERO
+    assert shl(U256.from_limbs(0, 1, 0, 0), MAX) == ZERO
+    assert shl(U256.from_u64(4), U256.from_limbs(0xF000_0000_0000_0001u64, 0, 0, 0))
+        == U256.from_limbs(0x0000_0000_0000_0010u64, 0xF, 0, 0)
+
+    // SHR
+    assert shr(ZERO, a) == a
+    assert shr(U256.from_u64(255), MIN_I256) == ONE
+    assert shr(U256.from_u64(192), U256.from_limbs(0, 0, 0, 0xDEAD)) == U256.from_u64(0xDEAD)
+    assert shr(U256.from_u64(64), U256.from_limbs(1, 2, 3, 4)) == U256.from_limbs(2, 3, 4, 0)
+    assert shr(U256.from_u64(4), U256.from_limbs(0x10, 0xF, 0, 0))
+        == U256.from_limbs(0xF000_0000_0000_0001u64, 0, 0, 0)
+    assert shr(U256.from_u64(256), MAX) == ZERO
+    assert shr(U256.from_limbs(0, 0, 1, 0), MAX) == ZERO
+
+    // SAR (negative and non-negative, bit-aligned and word-aligned, >= 256)
+    assert sar(ZERO, MIN_I256) == MIN_I256
+    assert sar(U256.from_u64(1), MIN_I256) == U256.from_limbs(0, 0, 0, 0xC000_0000_0000_0000u64)
+    assert sar(U256.from_u64(64), MIN_I256) == U256.from_limbs(0, 0, 0x8000_0000_0000_0000u64, std.u64.MAX)
+    assert sar(U256.from_u64(128), MIN_I256) == U256.from_limbs(0, 0x8000_0000_0000_0000u64, std.u64.MAX, std.u64.MAX)
+    assert sar(U256.from_u64(255), MIN_I256) == MAX
+    assert sar(U256.from_u64(256), MIN_I256) == MAX
+    assert sar(U256.from_limbs(0, 1, 0, 0), MIN_I256) == MAX
+    assert sar(MAX, MIN_I256) == MAX
+    assert sar(U256.from_u64(255), MAX_I256) == ZERO
+    assert sar(U256.from_u64(256), MAX_I256) == ZERO
+    assert sar(U256.from_u64(64), MAX_I256) == U256.from_limbs(std.u64.MAX, std.u64.MAX, 0x7FFF_FFFF_FFFF_FFFFu64, 0)
+    assert sar(U256.from_u64(4), U256.from_limbs(0x10, 0xF, 0, 0x8000_0000_0000_0000u64))
+        == U256.from_limbs(0xF000_0000_0000_0001u64, 0, 0, 0xF800_0000_0000_0000u64)
+}
+
+// =============================================================================
+// 7. Codecs: Bytes (BE/LE/Padded), Hex, Decimal & Show
+// =============================================================================
+
+test "bytes (BE, LE, padded), hex, decimal, and Show roundtrips & strict validation" {
+    let sample: U256 = U256.from_limbs(
+        0x1819_1A1B_1C1D_1E1Fu64,
+        0x1011_1213_1415_1617u64,
+        0x0809_0A0B_0C0D_0E0Fu64,
+        0x0001_0203_0405_0607u64,
+    )
+
+    // Big-endian & little-endian 32-byte roundtrip
+    let be: [u8; 32] = sample.to_be_bytes()
+    for i in 0..32 {
+        assert be[i] == i.to_u8()
+    }
+    assert U256.from_be_bytes(be)? == sample
+
+    let le: [u8; 32] = sample.to_le_bytes()
+    for i in 0..32 {
+        assert le[i] == (31 - i).to_u8()
+    }
+    assert U256.from_le_bytes(le)? == sample
+
+    // Strict length validation on from_be_bytes / from_le_bytes
+    let short31: [u8; 31] = [0u8; 31]
+    let long33: [u8; 33] = [0u8; 33]
+    assert (try U256.from_be_bytes(short31)) == .Err(Error.InvalidLength)
+    assert (try U256.from_be_bytes(long33)) == .Err(Error.InvalidLength)
+    assert (try U256.from_le_bytes(short31)) == .Err(Error.InvalidLength)
+    assert (try U256.from_le_bytes(long33)) == .Err(Error.InvalidLength)
+
+    // from_be_slice_padded (EVM PUSH0..PUSH32)
+    let empty: [u8; 0] = []
+    assert U256.from_be_slice_padded(empty)? == ZERO
+    let push1: [u8; 1] = [0xABu8]
+    assert U256.from_be_slice_padded(push1)? == U256.from_u64(0xAB)
+    let push4: [u8; 4] = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+    assert U256.from_be_slice_padded(push4)? == U256.from_u64(0xDEAD_BEEF)
+    assert U256.from_be_slice_padded(be)? == sample
+    assert (try U256.from_be_slice_padded(long33)) == .Err(Error.InvalidLength)
+
+    // Hex parsing & formatting
+    assert ZERO.to_hex() == "0x0"
+    assert ONE.to_hex() == "0x1"
+    assert U256.from_u64(0xFF).to_hex() == "0xff"
+    assert MAX.to_hex() == "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    assert ZERO.to_hex_padded() == "0x0000000000000000000000000000000000000000000000000000000000000000"
+    assert U256.from_u64(0x1A2B).to_hex_padded()
+        == "0x0000000000000000000000000000000000000000000000000000000000001a2b"
+
+    assert U256.from_hex("0")? == ZERO
+    assert U256.from_hex("0x0")? == ZERO
+    assert U256.from_hex("0X0000")? == ZERO
+    assert U256.from_hex("DeAdBeEf")? == U256.from_u64(0xDEAD_BEEF)
+    assert U256.from_hex("0xDeAdBeEf")? == U256.from_u64(0xDEAD_BEEF)
+    assert U256.from_hex("0XFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")? == MAX
+    assert U256.from_hex(sample.to_hex())? == sample
+    assert U256.from_hex(sample.to_hex_padded())? == sample
+
+    // Hex invalid inputs
+    assert (try U256.from_hex("")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0x")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0X")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0x 1")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0x1_0")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0x1g")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("-0x1")) == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("0x10000000000000000000000000000000000000000000000000000000000000000"))
+        == .Err(Error.InvalidHex)
+    assert (try U256.from_hex("00000000000000000000000000000000000000000000000000000000000000000"))
+        == .Err(Error.InvalidHex)
+
+    // Decimal parsing, formatting & Show
+    let max_dec: str = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+    let max_plus_1_dec: str = "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+    let max_times_10_dec: str = "1157920892373161954235709850086879078532699846656405640394575840079131296399350"
+    let min_i256_dec: str = "57896044618658097711785492504343953926634992332820282019728792003956564819968"
+
+    assert ZERO.to_dec() == "0"
+    assert ONE.to_dec() == "1"
+    assert MAX.to_dec() == max_dec
+    assert MIN_I256.to_dec() == min_i256_dec
+    assert std.text.show(MAX) == max_dec
+
+    assert U256.from_dec("0")? == ZERO
+    assert U256.from_dec("000000000000000000000000000042")? == U256.from_u64(42)
+    assert U256.from_dec(max_dec)? == MAX
+    assert U256.from_dec(min_i256_dec)? == MIN_I256
+    assert U256.from_dec(sample.to_dec())? == sample
+
+    // Decimal invalid inputs & overflow
+    assert (try U256.from_dec("")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec("+1")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec("-1")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec("12_34")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec("12 34")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec("123a")) == .Err(Error.InvalidDecimal)
+    assert (try U256.from_dec(max_plus_1_dec)) == .Err(Error.Overflow)
+    assert (try U256.from_dec(max_times_10_dec)) == .Err(Error.Overflow)
+    assert (try U256.from_dec("99999999999999999999999999999999999999999999999999999999999999999999999999999999x"))
+        == .Err(Error.InvalidDecimal)
+}
+
+// =============================================================================
+// 8. Benchmark Golden Checksum Verification (Parity with Rust & Python)
+// =============================================================================
+
+test "benchmark workloads produce exact Python-verified checksums" {
+    // 1. wrapping_mul_10k
+    let acc: U256 = U256.from_hex("0x123456789abcdef0fedcba98765432100123456789abcdef13579bdf2468ace1")?
+    let mul_k: U256 = U256.from_hex("0x9e3779b97f4a7c156c62272e07bb0142bf58476d1ce4e5b994d049bb133111eb")?
+    for _ in 0..10000 {
+        acc = wrapping_add(wrapping_mul(acc, mul_k), ONE)
+    }
+    assert acc == U256.from_hex("0xcf7551a72af7c2c0f55e879922bfb6e9434c8d552c82efcf200e3eeb3e454481")?
+    assert (acc.w0 ^ acc.w1 ^ acc.w2 ^ acc.w3) == 0x5969_6580_1A8F_DF67u64
+
+    // 2. div_rem_10k
+    let a: U256 = U256.from_hex("0xfedcba9876543210123456789abcdef1deadbeefcafebabe0123456789abcdef")?
+    let b: U256 = U256.from_hex("0x00000000000000000000000123456789abcdef01234567899876543210fedcba")?
+    let step_a: U256 = U256.from_hex("0x0102030405060708111213141516171821222324252627283132333435363739")?
+    let step_b: U256 = U256.from_hex("0x00000000000000000000000000010003000000000005000700000000000b000d")?
+    let div_chk: u64 = 0
+    for _ in 0..10000 {
+        let (q, r) = div_rem(a, b)
+        div_chk = div_chk.wrapping_add(q.w0).wrapping_add(r.w0)
+        a = wrapping_add(a, step_a)
+        b = wrapping_add(b, step_b)
+        if b.is_zero() {
+            b = ONE
+        }
+    }
+    assert div_chk == 0x8042_50E3_ED15_F640u64
+
+    // 3. mulmod_10k (secp256k1 prime p = 2^256 - 2^32 - 977)
+    let secp_p: U256 = U256.from_hex("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f")?
+    let x: U256 = U256.from_hex("0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?
+    let y: U256 = U256.from_hex("0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")?
+    for _ in 0..10000 {
+        x = mulmod(x, y, secp_p)
+        y = wrapping_add(y, ONE)
+    }
+    assert x == U256.from_hex("0xea71c95a53baa2f0a1836fa6cb93d1f6c18bc50e5a94675cd87d7e06d6158907")?
+
+    // 4. exp_10k
+    let base: U256 = U256.from_u64(3)
+    let exp_acc: u64 = 0
+    let e: u64 = 0x1234_5678_9ABC_DEF1u64
+    for _ in 0..10000 {
+        let res: U256 = wrapping_pow(base, U256.from_u64(e))
+        exp_acc = exp_acc.wrapping_add(res.w0 ^ res.w1 ^ res.w2 ^ res.w3)
+        base = wrapping_add(base, U256.from_u64(2))
+        e = e.wrapping_mul(6_364_136_223_846_793_005u64).wrapping_add(1_442_695_040_888_963_407u64)
+    }
+    assert exp_acc == 0xFFEC_0902_7284_6867u64
+}
+
+// =============================================================================
+// 9. Seeded Property & Fuzz Tests (Algebraic Laws + Codec Safety)
+// =============================================================================
+
+/// Independent reference for `(a + b) % m` using `((a % m) + (b % m))` with overflow-safe
+/// subtraction (`am >= m - bm` avoids ever overflowing 256 bits).
+priv fn ref_addmod(a: U256, b: U256, m: U256) -> U256 {
+    if m.is_zero() {
+        return ZERO
+    }
+    let am: U256 = evm_mod(a, m)
+    let bm: U256 = evm_mod(b, m)
+    let gap: U256 = wrapping_sub(m, bm)
+    if ge(am, gap) {
+        wrapping_sub(am, gap)
+    } else {
+        wrapping_add(am, bm)
+    }
+}
+
+priv fn pick_u256(mut t: std.Tape) -> U256 {
+    let mode: u64 = t.pick(5)
+    if mode == 0 {
+        return U256.from_u64(t.pick(std.u64.MAX))
+    }
+    if mode == 1 {
+        return U256.from_u128(t.pick(std.u64.MAX), t.pick(std.u64.MAX))
+    }
+    if mode == 2 {
+        return U256.from_limbs(t.pick(std.u64.MAX), t.pick(std.u64.MAX), t.pick(std.u64.MAX), 0)
+    }
+    if mode == 3 {
+        let limb_mask: u64 = std.u64.MAX - t.pick(64)
+        return U256.from_limbs(limb_mask, std.u64.MAX, std.u64.MAX, std.u64.MAX)
+    }
+    U256.from_limbs(
+        t.pick(std.u64.MAX),
+        t.pick(std.u64.MAX),
+        t.pick(std.u64.MAX),
+        t.pick(std.u64.MAX),
+    )
+}
+
+test "seeded fuzz: algebraic laws, division identity, addmod/mulmod, codecs, and parser safety" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+
+    for _ in 0..8 {
+        let a: U256 = pick_u256(mut t)
+        let b: U256 = pick_u256(mut t)
+        let m: U256 = pick_u256(mut t)
+
+        // 1. Byte, hex, and decimal codec exact roundtrips
+        assert U256.from_be_bytes(a.to_be_bytes())? == a
+        assert U256.from_le_bytes(a.to_le_bytes())? == a
+        assert U256.from_hex(a.to_hex())? == a
+        assert U256.from_hex(a.to_hex_padded())? == a
+        assert U256.from_dec(a.to_dec())? == a
+        assert ct_eq(a, a)
+
+        // 2. Addition / subtraction commutativity & inverse
+        assert wrapping_add(a, b) == wrapping_add(b, a)
+        assert wrapping_sub(wrapping_add(a, b), b) == a
+        assert wrapping_add(wrapping_sub(a, b), b) == a
+
+        // 3. Multiplication commutativity & widening_mul low-limb agreement
+        assert wrapping_mul(a, b) == wrapping_mul(b, a)
+        let wide_ab: U512 = widening_mul(a, b)
+        let wide_ba: U512 = widening_mul(b, a)
+        assert wide_ab == wide_ba
+        assert U256.from_limbs(wide_ab.w0, wide_ab.w1, wide_ab.w2, wide_ab.w3) == wrapping_mul(a, b)
+
+        // 4. Division & remainder identity: a == q * b + r, r < b
+        if !b.is_zero() {
+            let (q, r) = checked_div_rem(a, b)?
+            assert lt(r, b)
+            assert checked_add(checked_mul(q, b)?, r)? == a
+
+            // Signed division/remainder identity (except MIN_I256 / -1 overflow case)
+            if !(a == MIN_I256 && b == MAX) {
+                let sq: U256 = sdiv(a, b)
+                let sr: U256 = smod(a, b)
+                assert wrapping_add(wrapping_mul(sq, b), sr) == a
+            }
+        }
+
+        // 5. Independent reference check for addmod (exact 257-bit precision)
+        assert addmod(a, b, m) == ref_addmod(a, b, m)
+
+        // 6. mulmod laws: commutativity, modular reduction invariance, and U512 div consistency
+        assert mulmod(a, b, m) == mulmod(b, a, m)
+        if !m.is_zero() {
+            assert mulmod(a, b, m) == mulmod(evm_mod(a, m), evm_mod(b, m), m)
+            let prod_res: Result<U256, Error> = try checked_mul(a, b)
+            if prod_res is .Ok(p) {
+                assert mulmod(a, b, m) == evm_mod(p, m)
+            }
+        }
+
+        // 7. Shift consistency: (a << k) >> k clears top k bits
+        let shift_k: U256 = U256.from_u64(t.pick(260))
+        let shifted_l: U256 = shl(shift_k, a)
+        let back_r: U256 = shr(shift_k, shifted_l)
+        if lt(shift_k, U256.from_u64(256)) {
+            let mask: U256 = shr(shift_k, MAX)
+            assert back_r == bitand(a, mask)
+        } else {
+            assert shifted_l == ZERO
+        }
+    }
+
+    // 8. Arbitrary ASCII fuzzing for from_hex and from_dec (must never trap)
+    for _ in 0..16 {
+        let len: u64 = t.pick(85)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        for _ in 0..len {
+            let ch: u8 = if t.pick(2) == 0 {
+                let pool: [u8; 20] = [
+                    '0', '1', '9', 'a', 'f', 'A', 'F', 'x', 'X', 'g',
+                    ' ', '_', '-', '+', '0', '5', '9', 'f', '0', '0',
+                ]
+                pool[t.pick(20)]
+            } else {
+                (t.pick(95) + 32).to_u8()
+            }
+            buf.push_byte(ch)
+        }
+        let s: str = buf.to_str() ?? ""
+        let hex_res: Result<U256, Error> = try U256.from_hex(s)
+        if hex_res is .Ok(v) {
+            assert U256.from_hex(v.to_hex())? == v
+        }
+        let dec_res: Result<U256, Error> = try U256.from_dec(s)
+        if dec_res is .Ok(v) {
+            assert U256.from_dec(v.to_dec())? == v
+        }
+    }
+}

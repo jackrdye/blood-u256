@@ -1,0 +1,366 @@
+namespace blood_u256
+
+/// Typed recoverable errors for 256-bit / 512-bit construction, parsing, and checked arithmetic.
+@derive(Copy, Eq, Hash, Show)
+pub enum Error {
+    Overflow
+    Underflow
+    DivisionByZero
+    InvalidLength
+    InvalidHex
+    InvalidDecimal
+}
+
+/// Exact unsigned 256-bit integer stored as four little-endian 64-bit limbs:
+/// `w0 + w1 * 2^64 + w2 * 2^128 + w3 * 2^192`.
+@derive(Copy, Eq, Hash)
+pub struct U256 {
+    pub w0: u64
+    pub w1: u64
+    pub w2: u64
+    pub w3: u64
+}
+
+/// Exact unsigned 512-bit integer stored as eight little-endian 64-bit limbs:
+/// `w0 + w1 * 2^64 + ... + w7 * 2^448`.
+@derive(Copy, Eq, Hash)
+pub struct U512 {
+    pub w0: u64
+    pub w1: u64
+    pub w2: u64
+    pub w3: u64
+    pub w4: u64
+    pub w5: u64
+    pub w6: u64
+    pub w7: u64
+}
+
+/// Unsigned 256-bit zero (`0`).
+pub const ZERO: U256 = U256 { w0: 0, w1: 0, w2: 0, w3: 0 }
+
+/// Unsigned 256-bit one (`1`).
+pub const ONE: U256 = U256 { w0: 1, w1: 0, w2: 0, w3: 0 }
+
+/// Unsigned 256-bit maximum (`2^256 - 1`).
+pub const MAX: U256 = U256 {
+    w0: std.u64.MAX,
+    w1: std.u64.MAX,
+    w2: std.u64.MAX,
+    w3: std.u64.MAX,
+}
+
+/// Signed two's-complement 256-bit minimum (`-2^255 = 0x8000...0000`).
+pub const MIN_I256: U256 = U256 {
+    w0: 0,
+    w1: 0,
+    w2: 0,
+    w3: 0x8000_0000_0000_0000u64,
+}
+
+/// Signed two's-complement 256-bit maximum (`2^255 - 1 = 0x7FFF...FFFF`).
+pub const MAX_I256: U256 = U256 {
+    w0: std.u64.MAX,
+    w1: std.u64.MAX,
+    w2: std.u64.MAX,
+    w3: 0x7FFF_FFFF_FFFF_FFFFu64,
+}
+
+/// Unsigned 512-bit zero (`0`).
+pub const U512_ZERO: U512 = U512 {
+    w0: 0,
+    w1: 0,
+    w2: 0,
+    w3: 0,
+    w4: 0,
+    w5: 0,
+    w6: 0,
+    w7: 0,
+}
+
+// =============================================================================
+// Constructors
+// =============================================================================
+
+/// Constructs a `U256` from an unsigned 64-bit integer.
+@inline
+pub fn U256.from_u64(v: u64) -> U256 {
+    U256 { w0: v, w1: 0, w2: 0, w3: 0 }
+}
+
+/// Constructs a `U256` from a 128-bit integer split into `(hi, lo)` (`hi * 2^64 + lo`).
+@inline
+pub fn U256.from_u128(hi: u64, lo: u64) -> U256 {
+    U256 { w0: lo, w1: hi, w2: 0, w3: 0 }
+}
+
+/// Constructs a `U256` from four little-endian 64-bit limbs (`w0` least significant, `w3` most significant).
+@inline
+pub fn U256.from_limbs(w0: u64, w1: u64, w2: u64, w3: u64) -> U256 {
+    U256 { w0, w1, w2, w3 }
+}
+
+// =============================================================================
+// Predicates, Comparisons, Constant-Time Equality & Bit/Byte Inspection
+// =============================================================================
+
+/// Returns `true` if `v == 0`.
+@inline
+pub fn U256.is_zero(v: U256) -> bool {
+    (v.w0 | v.w1 | v.w2 | v.w3) == 0
+}
+
+/// Returns `true` if the sign bit (bit 255, `w3 >> 63`) is set (negative as two's-complement `i256`).
+@inline
+pub fn U256.is_negative_i256(v: U256) -> bool {
+    (v.w3 >> 63) != 0
+}
+
+/// Constant-time equality comparison across all four 64-bit limbs via bitwise XOR/OR accumulation.
+@inline
+pub fn ct_eq(a: U256, b: U256) -> bool {
+    let diff: u64 = (a.w0 ^ b.w0) | (a.w1 ^ b.w1) | (a.w2 ^ b.w2) | (a.w3 ^ b.w3)
+    diff == 0
+}
+
+/// Total unsigned comparison between `a` and `b`.
+@inline
+pub fn cmp(a: U256, b: U256) -> Ordering {
+    if a.w3 < b.w3 { return Ordering.Less }
+    if a.w3 > b.w3 { return Ordering.Greater }
+    if a.w2 < b.w2 { return Ordering.Less }
+    if a.w2 > b.w2 { return Ordering.Greater }
+    if a.w1 < b.w1 { return Ordering.Less }
+    if a.w1 > b.w1 { return Ordering.Greater }
+    if a.w0 < b.w0 { return Ordering.Less }
+    if a.w0 > b.w0 { return Ordering.Greater }
+    Ordering.Equal
+}
+
+/// Unsigned less-than (`a < b`).
+@inline
+pub fn lt(a: U256, b: U256) -> bool {
+    cmp(a, b) == Ordering.Less
+}
+
+/// Unsigned less-than-or-equal (`a <= b`).
+@inline
+pub fn le(a: U256, b: U256) -> bool {
+    cmp(a, b) != Ordering.Greater
+}
+
+/// Unsigned greater-than (`a > b`).
+@inline
+pub fn gt(a: U256, b: U256) -> bool {
+    cmp(a, b) == Ordering.Greater
+}
+
+/// Unsigned greater-than-or-equal (`a >= b`).
+@inline
+pub fn ge(a: U256, b: U256) -> bool {
+    cmp(a, b) != Ordering.Less
+}
+
+/// Number of leading zero bits (`0..=256`; returns `256` for `ZERO`, `0` when bit 255 is set).
+@inline
+pub fn U256.leading_zeros(v: U256) -> u64 {
+    if v.w3 != 0 {
+        return std.u64.leading_zeros(v.w3)
+    }
+    if v.w2 != 0 {
+        return 64 + std.u64.leading_zeros(v.w2)
+    }
+    if v.w1 != 0 {
+        return 128 + std.u64.leading_zeros(v.w1)
+    }
+    if v.w0 != 0 {
+        return 192 + std.u64.leading_zeros(v.w0)
+    }
+    256
+}
+
+/// Minimum number of bits required to represent `v` (`0` for `ZERO`, `1` for `ONE`, `256` for `MAX`).
+@inline
+pub fn U256.bit_len(v: U256) -> u64 {
+    256 - v.leading_zeros()
+}
+
+/// Exact EVM `BYTE` opcode: returns the `idx`-th most significant byte (`0` = MSB, `31` = LSB),
+/// or `0` if `idx >= 32`.
+@inline
+pub fn U256.byte_at(v: U256, idx: u64) -> u8 {
+    if idx >= 32 {
+        return 0u8
+    }
+    let limb_from_top: u64 = idx / 8
+    let shift: u64 = (7 - (idx % 8)) * 8
+    let limb: u64 = if limb_from_top == 0 {
+        v.w3
+    } else if limb_from_top == 1 {
+        v.w2
+    } else if limb_from_top == 2 {
+        v.w1
+    } else {
+        v.w0
+    }
+    ((limb >> shift) & 0xFFu64).to_u8()
+}
+
+// =============================================================================
+// Bitwise Operations & EVM-Exact Shifts (`SHL`, `SHR`, `SAR`, `SIGNEXTEND`)
+// =============================================================================
+
+/// Bitwise AND (`a & b`).
+@inline
+pub fn bitand(a: U256, b: U256) -> U256 {
+    U256 { w0: a.w0 & b.w0, w1: a.w1 & b.w1, w2: a.w2 & b.w2, w3: a.w3 & b.w3 }
+}
+
+/// Bitwise OR (`a | b`).
+@inline
+pub fn bitor(a: U256, b: U256) -> U256 {
+    U256 { w0: a.w0 | b.w0, w1: a.w1 | b.w1, w2: a.w2 | b.w2, w3: a.w3 | b.w3 }
+}
+
+/// Bitwise XOR (`a ^ b`).
+@inline
+pub fn bitxor(a: U256, b: U256) -> U256 {
+    U256 { w0: a.w0 ^ b.w0, w1: a.w1 ^ b.w1, w2: a.w2 ^ b.w2, w3: a.w3 ^ b.w3 }
+}
+
+/// Bitwise NOT (`~a`).
+@inline
+pub fn bitnot(a: U256) -> U256 {
+    U256 {
+        w0: a.w0 ^ std.u64.MAX,
+        w1: a.w1 ^ std.u64.MAX,
+        w2: a.w2 ^ std.u64.MAX,
+        w3: a.w3 ^ std.u64.MAX,
+    }
+}
+
+/// Exact EVM `SHL(shift, val)`: logical shift left by `shift` bits; returns `ZERO` if `shift >= 256`.
+pub fn shl(shift: U256, val: U256) -> U256 {
+    if (shift.w1 | shift.w2 | shift.w3) != 0 || shift.w0 >= 256 {
+        return ZERO
+    }
+    let s: u64 = shift.w0
+    if s == 0 {
+        return val
+    }
+    let words: u64 = s / 64
+    let bits: u64 = s % 64
+    let src: [u64; 4] = [val.w0, val.w1, val.w2, val.w3]
+    let out: [u64; 4] = [0, 0, 0, 0]
+    if bits == 0 {
+        let i: u64 = words
+        while i < 4 {
+            out[i] = src[i - words]
+            i += 1
+        }
+    } else {
+        let inv: u64 = 64 - bits
+        let i: u64 = words
+        while i < 4 {
+            let hi_part: u64 = src[i - words] << bits
+            let lo_part: u64 = if i > words { src[i - words - 1] >> inv } else { 0 }
+            out[i] = hi_part | lo_part
+            i += 1
+        }
+    }
+    U256 { w0: out[0], w1: out[1], w2: out[2], w3: out[3] }
+}
+
+/// Exact EVM `SHR(shift, val)`: logical shift right by `shift` bits; returns `ZERO` if `shift >= 256`.
+pub fn shr(shift: U256, val: U256) -> U256 {
+    if (shift.w1 | shift.w2 | shift.w3) != 0 || shift.w0 >= 256 {
+        return ZERO
+    }
+    let s: u64 = shift.w0
+    if s == 0 {
+        return val
+    }
+    let words: u64 = s / 64
+    let bits: u64 = s % 64
+    let src: [u64; 4] = [val.w0, val.w1, val.w2, val.w3]
+    let out: [u64; 4] = [0, 0, 0, 0]
+    let limit: u64 = 4 - words
+    if bits == 0 {
+        let i: u64 = 0
+        while i < limit {
+            out[i] = src[i + words]
+            i += 1
+        }
+    } else {
+        let inv: u64 = 64 - bits
+        let i: u64 = 0
+        while i < limit {
+            let lo_part: u64 = src[i + words] >> bits
+            let hi_part: u64 = if i + words + 1 < 4 { src[i + words + 1] << inv } else { 0 }
+            out[i] = lo_part | hi_part
+            i += 1
+        }
+    }
+    U256 { w0: out[0], w1: out[1], w2: out[2], w3: out[3] }
+}
+
+/// Exact EVM `SAR(shift, val)`: arithmetic shift right by `shift` bits, preserving sign bit 255.
+/// If `shift >= 256`, returns `MAX` (`-1`) when `val` is negative and `ZERO` otherwise.
+pub fn sar(shift: U256, val: U256) -> U256 {
+    let neg: bool = val.is_negative_i256()
+    let fill: u64 = if neg { std.u64.MAX } else { 0 }
+    if (shift.w1 | shift.w2 | shift.w3) != 0 || shift.w0 >= 256 {
+        return U256 { w0: fill, w1: fill, w2: fill, w3: fill }
+    }
+    let s: u64 = shift.w0
+    if s == 0 {
+        return val
+    }
+    let words: u64 = s / 64
+    let bits: u64 = s % 64
+    let src: [u64; 4] = [val.w0, val.w1, val.w2, val.w3]
+    let out: [u64; 4] = [fill, fill, fill, fill]
+    let limit: u64 = 4 - words
+    if bits == 0 {
+        let i: u64 = 0
+        while i < limit {
+            out[i] = src[i + words]
+            i += 1
+        }
+    } else {
+        let inv: u64 = 64 - bits
+        let i: u64 = 0
+        while i < limit {
+            let lo_part: u64 = src[i + words] >> bits
+            let hi_part: u64 = if i + words + 1 < 4 {
+                src[i + words + 1] << inv
+            } else {
+                fill << inv
+            }
+            out[i] = lo_part | hi_part
+            i += 1
+        }
+    }
+    U256 { w0: out[0], w1: out[1], w2: out[2], w3: out[3] }
+}
+
+/// Exact EVM `SIGNEXTEND(byte_index, val)`: sign-extends `val` from `(byte_index + 1)` bytes
+/// (sign bit at bit position `byte_index * 8 + 7`). Returns `val` unchanged if `byte_index >= 31`.
+pub fn signextend(byte_index: U256, val: U256) -> U256 {
+    if (byte_index.w1 | byte_index.w2 | byte_index.w3) != 0 || byte_index.w0 >= 31 {
+        return val
+    }
+    let bit_pos: u64 = byte_index.w0 * 8 + 7
+    let limb_idx: u64 = bit_pos / 64
+    let bit_in_limb: u64 = bit_pos % 64
+    let out: [u64; 4] = [val.w0, val.w1, val.w2, val.w3]
+    let mask: u64 = std.u64.MAX >> (63 - bit_in_limb)
+    let is_neg: bool = ((out[limb_idx] >> bit_in_limb) & 1u64) != 0
+    let fill: u64 = if is_neg { std.u64.MAX } else { 0 }
+    out[limb_idx] = if is_neg { out[limb_idx] | (mask ^ std.u64.MAX) } else { out[limb_idx] & mask }
+    let i: u64 = limb_idx + 1
+    while i < 4 {
+        out[i] = fill
+        i += 1
+    }
+    U256 { w0: out[0], w1: out[1], w2: out[2], w3: out[3] }
+}

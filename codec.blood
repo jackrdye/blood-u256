@@ -1,0 +1,303 @@
+namespace blood_u256
+
+// =============================================================================
+// Byte-Order Codecs (Big-Endian, Little-Endian, EVM Padded Slice)
+// =============================================================================
+
+@inline
+priv fn read_be_u64(bytes: [u8], offset: u64) -> u64 {
+    (bytes[offset].to_u64() << 56)
+        | (bytes[offset + 1].to_u64() << 48)
+        | (bytes[offset + 2].to_u64() << 40)
+        | (bytes[offset + 3].to_u64() << 32)
+        | (bytes[offset + 4].to_u64() << 24)
+        | (bytes[offset + 5].to_u64() << 16)
+        | (bytes[offset + 6].to_u64() << 8)
+        | bytes[offset + 7].to_u64()
+}
+
+@inline
+priv fn read_le_u64(bytes: [u8], offset: u64) -> u64 {
+    bytes[offset].to_u64()
+        | (bytes[offset + 1].to_u64() << 8)
+        | (bytes[offset + 2].to_u64() << 16)
+        | (bytes[offset + 3].to_u64() << 24)
+        | (bytes[offset + 4].to_u64() << 32)
+        | (bytes[offset + 5].to_u64() << 40)
+        | (bytes[offset + 6].to_u64() << 48)
+        | (bytes[offset + 7].to_u64() << 56)
+}
+
+@inline
+priv fn write_be_u64(mut out: [u8; 32], offset: u64, v: u64) {
+    out[offset] = ((v >> 56) & 0xFFu64).to_u8()
+    out[offset + 1] = ((v >> 48) & 0xFFu64).to_u8()
+    out[offset + 2] = ((v >> 40) & 0xFFu64).to_u8()
+    out[offset + 3] = ((v >> 32) & 0xFFu64).to_u8()
+    out[offset + 4] = ((v >> 24) & 0xFFu64).to_u8()
+    out[offset + 5] = ((v >> 16) & 0xFFu64).to_u8()
+    out[offset + 6] = ((v >> 8) & 0xFFu64).to_u8()
+    out[offset + 7] = (v & 0xFFu64).to_u8()
+}
+
+@inline
+priv fn write_le_u64(mut out: [u8; 32], offset: u64, v: u64) {
+    out[offset] = (v & 0xFFu64).to_u8()
+    out[offset + 1] = ((v >> 8) & 0xFFu64).to_u8()
+    out[offset + 2] = ((v >> 16) & 0xFFu64).to_u8()
+    out[offset + 3] = ((v >> 24) & 0xFFu64).to_u8()
+    out[offset + 4] = ((v >> 32) & 0xFFu64).to_u8()
+    out[offset + 5] = ((v >> 40) & 0xFFu64).to_u8()
+    out[offset + 6] = ((v >> 48) & 0xFFu64).to_u8()
+    out[offset + 7] = ((v >> 56) & 0xFFu64).to_u8()
+}
+
+/// Decodes a `U256` from an exact 32-byte big-endian slice.
+/// Fails with `Error.InvalidLength` if `bytes.len() != 32`.
+pub fn U256.from_be_bytes(bytes: [u8]) -> U256 fails { Error } {
+    if bytes.len() != 32 {
+        fail Error.InvalidLength
+    }
+    U256 {
+        w3: read_be_u64(bytes, 0),
+        w2: read_be_u64(bytes, 8),
+        w1: read_be_u64(bytes, 16),
+        w0: read_be_u64(bytes, 24),
+    }
+}
+
+/// Encodes `v` as a 32-byte big-endian array (`[0]` = MSB, `[31]` = LSB).
+pub fn U256.to_be_bytes(v: U256) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    write_be_u64(mut out, 0, v.w3)
+    write_be_u64(mut out, 8, v.w2)
+    write_be_u64(mut out, 16, v.w1)
+    write_be_u64(mut out, 24, v.w0)
+    out
+}
+
+/// Decodes a `U256` from an exact 32-byte little-endian slice.
+/// Fails with `Error.InvalidLength` if `bytes.len() != 32`.
+pub fn U256.from_le_bytes(bytes: [u8]) -> U256 fails { Error } {
+    if bytes.len() != 32 {
+        fail Error.InvalidLength
+    }
+    U256 {
+        w0: read_le_u64(bytes, 0),
+        w1: read_le_u64(bytes, 8),
+        w2: read_le_u64(bytes, 16),
+        w3: read_le_u64(bytes, 24),
+    }
+}
+
+/// Encodes `v` as a 32-byte little-endian array (`[0]` = LSB, `[31]` = MSB).
+pub fn U256.to_le_bytes(v: U256) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    write_le_u64(mut out, 0, v.w0)
+    write_le_u64(mut out, 8, v.w1)
+    write_le_u64(mut out, 16, v.w2)
+    write_le_u64(mut out, 24, v.w3)
+    out
+}
+
+/// Decodes a `U256` from a `0..=32`-byte big-endian slice, left-padding with leading zero bytes
+/// (matching EVM `PUSH1`..`PUSH32` immediate loading). Fails with `Error.InvalidLength` if `bytes.len() > 32`.
+pub fn U256.from_be_slice_padded(bytes: [u8]) -> U256 fails { Error } {
+    let n: u64 = bytes.len()
+    if n > 32 {
+        fail Error.InvalidLength
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    let start: u64 = 32 - n
+    for i in 0..n {
+        buf[start + i] = bytes[i]
+    }
+    U256 {
+        w3: read_be_u64(buf, 0),
+        w2: read_be_u64(buf, 8),
+        w1: read_be_u64(buf, 16),
+        w0: read_be_u64(buf, 24),
+    }
+}
+
+// =============================================================================
+// Hexadecimal Codec (`from_hex`, `to_hex`, `to_hex_padded`)
+// =============================================================================
+
+@inline
+priv fn hex_nibble(ch: u8) -> u64 fails { Error } {
+    if ch >= '0' && ch <= '9' {
+        return (ch - '0').to_u64()
+    }
+    if ch >= 'a' && ch <= 'f' {
+        return (ch - 'a').to_u64() + 10
+    }
+    if ch >= 'A' && ch <= 'F' {
+        return (ch - 'A').to_u64() + 10
+    }
+    fail Error.InvalidHex
+}
+
+/// Strictly parses a hexadecimal `U256` string with optional `0x`/`0X` prefix (1..=64 hex digits).
+/// Rejects empty strings, bare `"0x"`, whitespace, underscores, non-hex characters, and strings
+/// exceeding 64 hex digits with `Error.InvalidHex`.
+pub fn U256.from_hex(s: str) -> U256 fails { Error } {
+    let bytes: [u8] = s
+    let n: u64 = bytes.len()
+    let start: u64 = 0
+    if n >= 2 && bytes[0] == '0' && (bytes[1] == 'x' || bytes[1] == 'X') {
+        start = 2
+    }
+    let hex_len: u64 = n - start
+    if hex_len == 0 || hex_len > 64 {
+        fail Error.InvalidHex
+    }
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let pos: u64 = 0
+    while pos < hex_len {
+        let ch: u8 = bytes[n - 1 - pos]
+        let nib: u64 = hex_nibble(ch)?
+        let limb_idx: u64 = pos / 16
+        let bit_shift: u64 = (pos % 16) * 4
+        limbs[limb_idx] = limbs[limb_idx] | (nib << bit_shift)
+        pos += 1
+    }
+    U256 { w0: limbs[0], w1: limbs[1], w2: limbs[2], w3: limbs[3] }
+}
+
+/// Formats `v` as minimal canonical lowercase hexadecimal with `"0x"` prefix (`"0x0"`, `"0xff"`, ...).
+pub fn U256.to_hex(v: U256) -> str {
+    if v.is_zero() {
+        return "0x0"
+    }
+    let digits: [u8; 16] = [
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    ]
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(66)
+    buf.push_byte('0')
+    buf.push_byte('x')
+    let limbs: [u64; 4] = [v.w3, v.w2, v.w1, v.w0]
+    let started: bool = false
+    for li in 0..4 {
+        let w: u64 = limbs[li]
+        let ni: u64 = 0
+        while ni < 16 {
+            let shift: u64 = (15 - ni) * 4
+            let nib: u64 = (w >> shift) & 0xFu64
+            if started || nib != 0 {
+                started = true
+                buf.push_byte(digits[nib])
+            }
+            ni += 1
+        }
+    }
+    buf.to_str() ?? "0x0"
+}
+
+/// Formats `v` as a fixed-width 64-digit zero-padded lowercase hex string with `"0x"` prefix.
+pub fn U256.to_hex_padded(v: U256) -> str {
+    let digits: [u8; 16] = [
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    ]
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(66)
+    buf.push_byte('0')
+    buf.push_byte('x')
+    let limbs: [u64; 4] = [v.w3, v.w2, v.w1, v.w0]
+    for li in 0..4 {
+        let w: u64 = limbs[li]
+        let ni: u64 = 0
+        while ni < 16 {
+            let shift: u64 = (15 - ni) * 4
+            buf.push_byte(digits[(w >> shift) & 0xFu64])
+            ni += 1
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+// =============================================================================
+// Decimal Codec (`from_dec`, `to_dec`, `std.Show`)
+// =============================================================================
+
+/// Strictly parses an unsigned base-10 decimal integer string into a `U256`.
+/// Rejects empty strings, signs (`+`/`-`), whitespace, underscores, and non-ASCII digits with
+/// `Error.InvalidDecimal`, and values exceeding `MAX` with `Error.Overflow`.
+pub fn U256.from_dec(s: str) -> U256 fails { Error } {
+    let bytes: [u8] = s
+    let n: u64 = bytes.len()
+    if n == 0 {
+        fail Error.InvalidDecimal
+    }
+    for i in 0..n {
+        let ch: u8 = bytes[i]
+        if ch < '0' || ch > '9' {
+            fail Error.InvalidDecimal
+        }
+    }
+    let acc: U256 = ZERO
+    let chunk: u64 = 0
+    let scale: u64 = 1
+    let count: u64 = 0
+    for i in 0..n {
+        chunk = chunk * 10 + (bytes[i] - '0').to_u64()
+        scale *= 10
+        count += 1
+        if count == 18 {
+            let scaled: U256 = u256_mul_u64_checked(acc, scale)?
+            acc = checked_add(scaled, U256.from_u64(chunk))?
+            chunk = 0
+            scale = 1
+            count = 0
+        }
+    }
+    if count > 0 {
+        let scaled: U256 = u256_mul_u64_checked(acc, scale)?
+        acc = checked_add(scaled, U256.from_u64(chunk))?
+    }
+    acc
+}
+
+/// Formats `v` as a canonical base-10 unsigned decimal string (`"0"` for zero, up to 78 digits).
+pub fn U256.to_dec(v: U256) -> str {
+    if v.is_zero() {
+        return "0"
+    }
+    let zero_ch: u8 = '0'
+    let rev: [u8; 80] = [0u8; 80]
+    let dlen: u64 = 0
+    let cur: U256 = v
+    while !cur.is_zero() {
+        let (q, rem) = u256_div_rem_u64(cur, 1_000_000_000_000_000_000u64)
+        let more: bool = !q.is_zero()
+        let chunk: u64 = rem
+        if more {
+            for _ in 0..18 {
+                rev[dlen] = zero_ch + (chunk % 10).to_u8()
+                dlen += 1
+                chunk /= 10
+            }
+        } else {
+            while chunk > 0 {
+                rev[dlen] = zero_ch + (chunk % 10).to_u8()
+                dlen += 1
+                chunk /= 10
+            }
+        }
+        cur = q
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(dlen)
+    let i: u64 = dlen
+    while i > 0 {
+        i -= 1
+        buf.push_byte(rev[i])
+    }
+    buf.to_str() ?? "0"
+}
+
+impl std.Show for U256 {
+    pub fn show(v: U256, mut out: str) {
+        out.push(v.to_dec())
+    }
+}

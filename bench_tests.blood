@@ -1,0 +1,122 @@
+namespace blood_u256
+
+/// Benchmarks 10,000 chained 256-bit wrapping multiplications (`wrapping_mul`).
+pub fn bench_wrapping_mul_10k(mut b: std.perf.Bencher) -> u64 {
+    let init: U256 = U256.from_limbs(
+        0x1357_9BDF_2468_ACE1u64,
+        0x0123_4567_89AB_CDEFu64,
+        0xFEDC_BA98_7654_3210u64,
+        0x1234_5678_9ABC_DEF0u64,
+    )
+    let mul_k: U256 = U256.from_limbs(
+        0x94D0_49BB_1331_11EBu64,
+        0xBF58_476D_1CE4_E5B9u64,
+        0x6C62_272E_07BB_0142u64,
+        0x9E37_79B9_7F4A_7C15u64,
+    )
+    let out: u64 = 0
+    while b.step() {
+        let acc: U256 = init
+        for _ in 0..10000 {
+            acc = wrapping_add(wrapping_mul(acc, mul_k), ONE)
+        }
+        out = out.wrapping_add(acc.w0 ^ acc.w1 ^ acc.w2 ^ acc.w3)
+    }
+    out.black_box()
+}
+
+/// Benchmarks 10,000 256-bit Knuth Algorithm D division/remainder pairs (`div_rem`).
+pub fn bench_div_rem_10k(mut b: std.perf.Bencher) -> u64 {
+    let init_a: U256 = U256.from_limbs(
+        0x0123_4567_89AB_CDEFu64,
+        0xDEAD_BEEF_CAFE_BABEu64,
+        0x1234_5678_9ABC_DEF1u64,
+        0xFEDC_BA98_7654_3210u64,
+    )
+    let init_b: U256 = U256.from_limbs(
+        0x9876_5432_10FE_DCBAu64,
+        0xABCD_EF01_2345_6789u64,
+        0x0000_0001_2345_6789u64,
+        0,
+    )
+    let step_a: U256 = U256.from_limbs(
+        0x3132_3334_3536_3739u64,
+        0x2122_2324_2526_2728u64,
+        0x1112_1314_1516_1718u64,
+        0x0102_0304_0506_0708u64,
+    )
+    let step_b: U256 = U256.from_limbs(
+        0x0000_0000_000B_000Du64,
+        0x0000_0000_0005_0007u64,
+        0x0000_0000_0001_0003u64,
+        0,
+    )
+    let out: u64 = 0
+    while b.step() {
+        let a: U256 = init_a
+        let d: U256 = init_b
+        let chk: u64 = 0
+        for _ in 0..10000 {
+            let (q, r) = div_rem(a, d)
+            chk = chk.wrapping_add(q.w0).wrapping_add(r.w0)
+            a = wrapping_add(a, step_a)
+            d = wrapping_add(d, step_b)
+            if d.is_zero() {
+                d = ONE
+            }
+        }
+        out = out.wrapping_add(chk)
+    }
+    out.black_box()
+}
+
+/// Benchmarks 10,000 exact 512-bit modular multiplications (`mulmod`) modulo the secp256k1 prime `p`.
+pub fn bench_mulmod_10k(mut b: std.perf.Bencher) -> u64 {
+    let secp_p: U256 = U256.from_limbs(
+        0xFFFF_FFFE_FFFF_FC2Fu64,
+        std.u64.MAX,
+        std.u64.MAX,
+        std.u64.MAX,
+    )
+    let init_x: U256 = U256.from_limbs(
+        0x59F2_815B_16F8_1798u64,
+        0x029B_FCDB_2DCE_28D9u64,
+        0x55A0_6295_CE87_0B07u64,
+        0x79BE_667E_F9DC_BBACu64,
+    )
+    let init_y: U256 = U256.from_limbs(
+        0x9C47_D08F_FB10_D4B8u64,
+        0xFD17_B448_A685_5419u64,
+        0x5DA4_FBFC_0E11_08A8u64,
+        0x483A_DA77_26A3_C465u64,
+    )
+    let out: u64 = 0
+    while b.step() {
+        let x: U256 = init_x
+        let y: U256 = init_y
+        for _ in 0..10000 {
+            x = mulmod(x, y, secp_p)
+            y = wrapping_add(y, ONE)
+        }
+        out = out.wrapping_add(x.w0)
+    }
+    out.black_box()
+}
+
+/// Benchmarks 10,000 EVM `EXP` (`wrapping_pow`) evaluations across 64-bit exponents.
+pub fn bench_exp_10k(mut b: std.perf.Bencher) -> u64 {
+    let out: u64 = 0
+    while b.step() {
+        let base: U256 = U256.from_u64(3)
+        let acc: u64 = 0
+        let e: u64 = 0x1234_5678_9ABC_DEF1u64
+        for _ in 0..10000 {
+            let res: U256 = wrapping_pow(base, U256.from_u64(e))
+            acc = acc.wrapping_add(res.w0 ^ res.w1 ^ res.w2 ^ res.w3)
+            base = wrapping_add(base, U256.from_u64(2))
+            e = e.wrapping_mul(6_364_136_223_846_793_005u64).wrapping_add(1_442_695_040_888_963_407u64)
+        }
+        out = out.wrapping_add(acc)
+    }
+    out.black_box()
+}
