@@ -40,6 +40,31 @@
 
 ## Quickstart
 
+### Use in your Blood project
+
+Add `blood_u256` to `package.blood` with zero ambient capabilities:
+
+```blood
+deps: [
+    Dep {
+        name: "blood_u256"
+        source: .Git {
+            url: "https://github.com/jackrdye/blood-u256"
+            tag: "v0.1.0"
+        }
+        caps: []
+    }
+]
+```
+
+Then lock dependencies and inspect the API with Blood's built-in map:
+
+```sh
+blood pkg lock && blood map blood_u256
+```
+
+### Example
+
 Add `blood-u256` to your Blood package and use exact 256-bit / 512-bit arithmetic with zero ambient capabilities:
 
 ```blood
@@ -110,7 +135,7 @@ blood bench --samples 10 --min-ms 150
 
 ## Contributing & Security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+See [AGENTS.md](AGENTS.md) (for coding agents & fast repo orientation), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 
 ## License
 
